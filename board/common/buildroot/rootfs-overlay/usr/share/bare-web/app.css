@@ -40,7 +40,7 @@ button, .button { font: inherit; border: 1px solid var(--accent); background: va
   border-radius: 7px; padding: 6px 14px; cursor: pointer; text-decoration: none; display: inline-block; }
 button.secondary, .button.secondary { background: #fff; color: var(--accent); }
 button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
-button:disabled { opacity: .5; cursor: default; }
+button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .drop { border: 2px dashed #aeb6c4; border-radius: 12px; padding: 22px; text-align: center;
   background: #fafbfc; color: var(--dim); }
 .drop p { margin: 0 0 8px; }

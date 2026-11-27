@@ -2525,8 +2525,8 @@ class TextTest(unittest.TestCase):
         else:
             self.assertIsNone(r["layer"])
         eff = {}
-        for (s_, k), v in want.items():	# the server's sections: keys in lower case
-            eff.setdefault(s_, {})[k.lower()] = list(v) if isinstance(v, tuple) else v
+        for (s_, k), v in want.items():	# the server's sections: keys in lower case, [env]'s as spelled
+            eff.setdefault(s_, {})[k] = list(v) if isinstance(v, tuple) else v
         shown = {}
         for s_, keys in r["effective"].items():
             for k, v in keys.items():
@@ -2797,6 +2797,24 @@ class TextTest(unittest.TestCase):
                     self.assertEqual(read_meaning(self.text(folder)), read_meaning(changed))
                     jreq("DELETE", "/api/recipe/%s/layer" % folder)
                     self.assertEqual(self.text(folder).rstrip("\n"), src.rstrip("\n"))
+                    # a key of [env] spelled otherwise: the game gets that name, the
+                    # text read back saved as it is changes nothing, the forms keep it
+                    envs = [k for s_, k, _ in ents if s_.lower() == "env"]
+                    if envs:
+                        k0 = envs[0]
+                        k1 = k0.lower() if k0 != k0.lower() else k0.upper()
+                        line = next(l for l in t.split("\n") if bw.cstrip(l).partition("=")[0].strip() == k0)
+                        renamed = t.replace(line, line.replace(k0, k1, 1), 1)
+                        s, r = text_put(folder, renamed)
+                        self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                        self.assertEqual(effective_meaning(base, layer), read_meaning(renamed))
+                        self.assertIn(("env", k1), effective_meaning(base, layer))
+                        s, r = text_put(folder, self.text(folder))
+                        self.assertEqual((s, r.get("unchanged")), (200, True), r)
+                        s, r = self.forms_put(folder, lambda e: None)
+                        self.assertEqual(s, 200, r)
+                        self.assertEqual(effective_meaning(base, layer), read_meaning(renamed))
+                        jreq("DELETE", "/api/recipe/%s/layer" % folder)
         finally:
             for i in range(len(files)):
                 shutil.rmtree(os.path.join(GAMES, "rt%02d" % i), ignore_errors=True)
@@ -2953,6 +2971,121 @@ class TextTest(unittest.TestCase):
         s, r = text_put("txt", lines_set(t, "labels", "a", "click "))
         self.assertEqual((s, r.get("unchanged")), (200, False), r)
         self.assertEqual(effective_meaning(self.base(), self.layer())[("labels", "a")], "click ")
+
+
+    # ---- review 2: a key of [env] the text spelled otherwise than the game's ini
+
+    def forms_put(self, folder, change):
+        """the forms' save as the page makes it: the layer it read (GET's
+        "layer", keys as the server shows them), changed by change(edits)"""
+        s, r = jreq("GET", "/api/recipe/" + folder)
+        edits = json.loads(json.dumps(r["layer"] or {}))
+        change(edits)
+        return jreq("PUT", "/api/recipe/%s/layer" % folder, {"sections": edits})
+
+    def test_env_respelled(self):
+        """the game's SDL_BAREAPP_GL_ASYNC written Sdl_bareapp_gl_async in the text,
+        saved: the game gets Sdl_…; then whatever comes next keeps that name
+        until the text or the reset says otherwise"""
+        env = "[env]\nSDL_BAREAPP_GL_ASYNC = 1\nPAN_MESA_DEBUG = linear\n"
+        lay = self.layer("txtn", "game.ini")
+
+        def start():
+            self.setUp()
+            with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
+                f.write(env)
+            text = lines_set(self.text("txtn"), "env", "sdl_bareapp_gl_async", "1").replace(
+                "sdl_bareapp_gl_async = 1", "Sdl_bareapp_gl_async = 1")
+            s, r = text_put("txtn", text)
+            self.assertEqual((s, r.get("unchanged")), (200, False), r)
+            self.assertEqual(effective_meaning(self.base("txtn"), lay), read_meaning(text))
+            return text
+
+        def game_gets():
+            return {k: v for (s_, k), v in effective_meaning(self.base("txtn"), lay).items() if s_ == "env"}
+
+        renamed = {"Sdl_bareapp_gl_async": "1", "PAN_MESA_DEBUG": "linear"}
+        # read again: the text, the forms' data, "Мои правки" (the layer) say Sdl_…
+        start()
+        s, r = jreq("GET", "/api/recipe/txtn")
+        self.assertIn("\nSdl_bareapp_gl_async = 1\n", r["text"])
+        self.assertNotIn("SDL_BAREAPP_GL_ASYNC", r["text"])
+        self.assertEqual(r["effective"]["env"], renamed)
+        self.assertEqual(r["layer"], {"env": {"Sdl_bareapp_gl_async": "1"}})
+        self.assertIn("Sdl_bareapp_gl_async", r["base"]["env"])	# the forms compare it under one name
+        self.assertEqual(read_meaning(r["text"]), effective_meaning(self.base("txtn"), lay))
+        # that text saved as it is: nothing changes, nothing written
+        before = open(lay, "rb").read()
+        s, r2 = text_put("txtn", r["text"])
+        self.assertEqual((s, r2.get("unchanged")), (200, True), r2)
+        self.assertEqual(open(lay, "rb").read(), before)
+        self.assertEqual(game_gets(), renamed)
+        # another change by the text: the name stays
+        start()
+        s, r = text_put("txtn", lines_set(self.text("txtn"), "", "fps_limit", "30"))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), renamed)
+        # another change by the forms: the name stays
+        start()
+        s, r = self.forms_put("txtn", lambda e: e.setdefault("", {}).update(fps_limit="30"))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), renamed)
+        self.assertEqual(effective_meaning(self.base("txtn"), lay)[("", "fps_limit")], "30")
+        # the forms change its value: the name stays, the value is the new one
+        start()
+        s, r = self.forms_put("txtn", lambda e: e["env"].update(Sdl_bareapp_gl_async="0"))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), {"Sdl_bareapp_gl_async": "0", "PAN_MESA_DEBUG": "linear"})
+        # the forms drop it from their edits («вернуть значение рецепта»): the game's again
+        start()
+        s, r = self.forms_put("txtn", lambda e: e["env"].pop("Sdl_bareapp_gl_async"))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), {"SDL_BAREAPP_GL_ASYNC": "1", "PAN_MESA_DEBUG": "linear"})
+        # the forms take a key away («удалить ключ»: an empty value): the game has it no more,
+        # the renamed one and one of the game's own spelling alike
+        start()
+        s, r = self.forms_put("txtn", lambda e: e["env"].update(Sdl_bareapp_gl_async=""))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), {"PAN_MESA_DEBUG": "linear"})
+        start()
+        s, r = self.forms_put("txtn", lambda e: e["env"].update(PAN_MESA_DEBUG=""))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(game_gets(), {"Sdl_bareapp_gl_async": "1"})
+        # the export: its game.ini says Sdl_…
+        start()
+        s, h, d = req("POST", "/api/recipe/txtn/export")
+        with zipfile.ZipFile(io.BytesIO(d)) as z:
+            ex = z.read("games/txtn/overlay/game.ini").decode()
+        self.assertEqual({k: v for (s_, k), v in read_meaning(ex).items() if s_ == "env"}, renamed)
+        # the reset: the game's name and text
+        start()
+        s, r = jreq("DELETE", "/api/recipe/txtn/layer")
+        self.assertEqual(s, 200, r)
+        self.assertIn("\nSDL_BAREAPP_GL_ASYNC = 1\n", r["text"])
+        self.assertEqual(game_gets(), {"SDL_BAREAPP_GL_ASYNC": "1", "PAN_MESA_DEBUG": "linear"})
+        # the text gives the old name back: the game's ini as it is, no layer
+        text = start()
+        s, r = text_put("txtn", text.replace("Sdl_bareapp_gl_async = 1", "SDL_BAREAPP_GL_ASYNC = 1"))
+        self.assertEqual((s, r.get("unchanged")), (200, False), r)
+        self.assertFalse(os.path.exists(lay))
+        self.assertEqual(game_gets(), {"SDL_BAREAPP_GL_ASYNC": "1", "PAN_MESA_DEBUG": "linear"})
+
+    def test_unknown_key_named_as_written(self):
+        """the warning of a key the schema does not know names it as the text does"""
+        s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))
+        self.assertEqual(s, 200, r)
+        self.assertTrue(any("[env] SDL_RENDER_DRIVER" in w["text"] for w in r["warnings"]), r["warnings"])
+        self.assertFalse(any("sdl_render_driver" in w["text"] for w in r["warnings"]), r["warnings"])
+
+    def test_odd_characters_named(self):
+        """an invisible character in a key's name: named with its code"""
+        for ch, words in ((" ", "неразрывный пробел (U+00A0)"), ("​", "пробел нулевой ширины (U+200B)"),
+                          ("ж", "«ж» (U+0436)")):
+            with self.subTest(words):
+                text = lines_add(self.text(), "", "gam%sma = 1.2" % ch)
+                s, r = text_put("txt", text)
+                self.assertEqual(s, 400, r)
+                self.assertIn(words, r["error"])
 
     def test_ini_tool_built(self):
         """the check is against bare_app's own merge (not only the server's)"""

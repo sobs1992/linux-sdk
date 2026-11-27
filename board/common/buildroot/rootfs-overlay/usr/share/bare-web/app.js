@@ -114,6 +114,20 @@ function ask(title, body, buttons) {
   });
 }
 
+// A button whose action changes something on the device: its handler wrapped,
+// so that while its request is on its way the button is off and a second click
+// or Enter sends nothing; on again after the answer, whatever it was.
+function guard(fn) {
+  return async function (e) {
+    const b = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget : null;
+    if (b && b.dataset.busy) return;	// (not .disabled: the handler may turn buttons off itself)
+    if (b) { b.dataset.busy = "1"; b.setAttribute("aria-disabled", "true"); }
+    try { return await fn.call(this, e); } finally {
+      if (b) { delete b.dataset.busy; b.removeAttribute("aria-disabled"); }
+    }
+  };
+}
+
 // ---- pages ------------------------------------------------------------------
 
 const pages = {};
@@ -128,17 +142,38 @@ async function mayLeave() {
 
 function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
 
+// The tab's history holds only the addresses shown, in their order: each entry
+// knows its place (history.state.i); a way off a recipe that stays (the answer
+// «Остаться», a refused save) goes back to the recipe's entry by history.go()
+// (a new entry: one back; back or forward: as far as it went), so no entry is
+// rewritten into another address.
+let histIndex = 0;	// the place of the entry shown
+let undoing = 0;	// hash changes of that history.go() to come: not shown
+let leaving = false;	// a way off a recipe being asked about: other changes meanwhile wait
+function placeOfEntry() { const s = history.state; return s && typeof s.i === "number" ? s.i : null; }
+if (placeOfEntry() === null) history.replaceState({ i: 0 }, "", location.href);
+histIndex = placeOfEntry();
+
 async function show() {
+  if (undoing) { undoing--; return; }	// back on the recipe shown: nothing to do
+  if (leaving) return;
   // off the recipe of a game (another page, another game: a menu item, a
-  // link, back or forward) with unsaved changes: asked first, the address
-  // the game's meanwhile (no hashchange: replaceState)
+  // link, back or forward) with unsaved changes: asked first
   const prev = shownHash;
   if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
-    const want = location.hash;
-    history.replaceState(null, "", prev);
-    if (!(await mayLeave())) return;
-    history.replaceState(null, "", want);
+    leaving = true;
+    let go;
+    try { go = await mayLeave(); } finally { leaving = false; }
+    if (!go) {
+      const cur = placeOfEntry();	// where the address is now (it may have moved again meanwhile)
+      const steps = cur === null ? -1 : histIndex - cur;
+      if (steps) { undoing++; history.go(steps); }
+      return;
+    }
   }
+  const here = placeOfEntry();	// (the address may have moved while it was asked)
+  histIndex = here === null ? histIndex + 1 : here;
+  history.replaceState({ i: histIndex }, "", location.href);
   shownHash = location.hash;
   // #part, or #game/FOLDER: a game's page
   const [name, ...rest] = (location.hash || "#status").slice(1).split("/");
@@ -246,6 +281,7 @@ pages.status = statusPage;
 // ---- uploads ----------------------------------------------------------------
 
 const queue = [];
+let upNow = null;	// the upload on its way
 let uploading = false;
 
 function setupDrops() {
@@ -341,6 +377,12 @@ function addFiles(place, list) {
   const box = $(".uploads[data-place=" + place + "]");
   const batch = Array.from(list).map(f => f.name);
   const add = (f, to, row) => {
+    // the same file to the same place again while it waits or goes: not twice
+    if (queue.concat(upNow ? [upNow] : []).some(q => q.place === to && q.file.name === f.name)) {
+      if (row) row.remove();
+      banner("Файл " + f.name + " уже в очереди загрузки.", true);
+      return;
+    }
     const bar = h("div", { class: "meter" }, h("i", { style: "width:0%" }));
     const state = h("span", { class: "state" }, "ждёт");
     const r = h("div", { class: "up" }, h("div", { class: "name" }, h("span", null, f.name + " (" + mb(f.size) + ")" +
@@ -382,6 +424,7 @@ function pump() {
   if (uploading || !queue.length) return;
   uploading = true;
   const u = queue.shift();
+  upNow = u;
   const x = new XMLHttpRequest();
   const t0 = Date.now();
   x.open("PUT", (u.place === "saves" ? "/api/saves/upload/" : "/api/upload/" + u.place + "/") +
@@ -399,6 +442,7 @@ function pump() {
     u.state.textContent = text;
     if (ok) $("i", u.bar).style.width = "100%";
     uploading = false;
+    upNow = null;
     if (!queue.length) uploaded(u.place);
     pump();
   };
@@ -500,7 +544,7 @@ function entryBox(e) {
   }
   const go = h("button", { disabled: e.state === "installer" || (e.state === "unknown" && !exe) },
     e.state === "installed" ? "Установить заново" : "Установить");
-  go.onclick = async () => {
+  go.onclick = guard(async () => {
     const body = { path: e.path, replace: e.state === "installed", title: e.title };
     if (e.state === "installed" && !confirm("«" + e.title + "» уже есть на карте. Заменить её этой " +
         "копией? Сохранения игры останутся.")) return;
@@ -513,16 +557,16 @@ function entryBox(e) {
       follow({ id: r.job, kind: "install", title: e.title }, $("#install-job"), () => scanInstall());
       $$("#install-list button").forEach(b => { b.disabled = true; });
     } catch (err) { say(err); }
-  };
+  });
   const del = h("button", { class: "danger" }, "Удалить из папки install");
-  del.onclick = async () => {
+  del.onclick = guard(async () => {
     if (!confirm("Удалить «" + e.name + "» из папки install на карте игр? Установленные игры это не затронет.")) return;
     try {
       const r = await api("POST", "/api/install/remove", { path: e.path });
       banner(r.text);
       scanInstall();
     } catch (err) { say(err); }
-  };
+  });
   box.append(h("div", { class: "actions" }, go, del));
   return box;
 }
@@ -550,9 +594,9 @@ async function scanInstall() {
       const parts = inInstall.filter(f => f.part);
       $("#install-parts").replaceChildren(...parts.map(f => {
         const b = h("button", { class: "danger" }, "Удалить недогруженный файл");
-        b.onclick = async () => {
+        b.onclick = guard(async () => {
           try { await api("DELETE", "/api/files/install/" + encodeURIComponent(f.name)); scanInstall(); } catch (err) { say(err); }
-        };
+        });
         return h("div", { class: "entry" }, h("div", { class: "meta" }, "Недогруженный файл " + f.name +
           " (" + mb(f.size) + "): загрузка оборвалась. Загрузите файл снова или удалите его."), b);
       }));
@@ -636,10 +680,10 @@ async function showHeal(g, n) {
   if (!r.suggestions.length) return;
   const note = h("div", { class: "small" });
   const run = h("button", { class: "secondary", hidden: true }, "Запустить игру ещё раз");
-  run.onclick = async () => {
+  run.onclick = guard(async () => {
     try { await api("POST", "/api/game/" + encodeURIComponent(g.folder) + "/launch"); note.textContent = "Игра запускается на приставке."; }
     catch (e) { say(e); }
-  };
+  });
   const buttons = r.suggestions.map(sg => {
     const b = h("button", null, "Исправить: " + sg.text);
     b.title = sg.line;
@@ -691,10 +735,10 @@ async function gamesPage() {
       const logs = g.logs.map(l => h("button", { class: "secondary log", "data-id": g.id, "data-n": String(l.n),
         onclick: () => openLog(g, l.n) }, "Журнал " + l.n));
       const note = h("div", { class: "small" });
-      const rep = h("button", { class: "secondary", onclick: () => makeReport(g.id, note) }, "Отчёт");
+      const rep = h("button", { class: "secondary", onclick: guard(() => makeReport(g.id, note)) }, "Отчёт");
       // a game of its own folder on the card (not a built-in one): deleted as on the device
       const del = g.folder && g.kind !== "built-in" ?
-        h("button", { class: "danger", onclick: () => deleteGame(g, load) }, "Удалить игру") : null;
+        h("button", { class: "danger", onclick: guard(() => deleteGame(g, load)) }, "Удалить игру") : null;
       return h("tr", { "data-id": g.id }, h("td", { "data-label": "Игра" }, h("b", { class: "name" }, g.name),
         h("div", { class: "small" }, g.folder ? "/games/" + g.folder : "")),
         h("td", { "data-label": "Размер" }, g.folder ? mb(g.size) : "—"),
@@ -1006,7 +1050,7 @@ function buildHint(ru) {
     if (!l) continue;
     (/^f\d$/.test(c.key) ? second : first).push((ru ? c.ru : c.en) + "  " + l);
   }
-  second.push(ru ? "F5  свернуть    F6 (держать)  выход" : "F5  minimise    F6 (hold)  quit");
+  second.push(ru ? "F5  свернуть    F6  меню" : "F5  minimise    F6  menu");
   return first.join("    ") + "\\n" + second.join("    ");
 }
 
@@ -1350,9 +1394,9 @@ function checkTab() {
       h("span"), stickButton(stick, 0, 1, "▼"), h("span")));
   return [
     h("div", { class: "actions" },
-      h("button", { onclick: act("launch") }, "Запустить"),
-      h("button", { class: "secondary", onclick: act("quit") }, "Выйти из игры"),
-      h("button", { class: "secondary", onclick: act("options") }, "Опции игры на приставке")),
+      h("button", { onclick: guard(act("launch")) }, "Запустить"),
+      h("button", { class: "secondary", onclick: guard(act("quit")) }, "Выйти из игры"),
+      h("button", { class: "secondary", onclick: guard(act("options")) }, "Опции игры на приставке")),
     st,
     h("div", { class: "check" },
       h("div", null,
@@ -1369,7 +1413,7 @@ function checkTab() {
         h("div", { class: "row" }, ["f1", "f2", "f3", "f4", "f5", "f6"].map(n => padButton(n, n.toUpperCase())),
           ss ? padButton("select", "Select") : null, ss ? padButton("start", "Start") : null),
         h("div", { class: "row" }, dirs("stick"), dirs("rstick")),
-        h("p", { class: "small" }, "Кнопка нажата, пока её держит мышь. F6 надо держать 2 с, чтобы выйти из игры; " +
+        h("p", { class: "small" }, "Кнопка нажата, пока её держит мышь. F6 открывает быстрое меню приставки (закрыть игру — «Выйти из игры» выше); " +
           "стик держится в стороне, пока нажата стрелка."))),
     h("h3", null, "Журнал запуска (живьём)"), logPre];
 }
@@ -1431,13 +1475,36 @@ function formsDirty() { return !!W.r && !sameVal(W.edits, clone(W.r.layer)); }
 function textDirty() { return !!W.r && W.text !== null && W.text !== undefined && W.text !== W.r.text; }
 function unsaved() { return !!(W.r && W.r.editable && (formsDirty() || textDirty())); }
 
-// the line beside the buttons, «Отменить изменения»
-function note() {
-  const n = $("#game-note");
-  if (n) n.textContent = textDirty() ? "Текст изменён и не сохранён." : formsDirty() ? "Есть несохранённые правки." : "";
-  const rv = $("#game-revert");
-  if (rv) rv.disabled = !textDirty();
+// A change of the recipe on its way (W.busy: its promise, null: none): one at a
+// time. Meanwhile its buttons are off (a second click or Enter sends nothing),
+// the forms, the text, the tabs and "Мои правки" do not take input (inert), a
+// way off the page waits for its answer instead of asking; once it has
+// answered (saved, refused, the network gone, the time out) it is off again.
+function busy(fn) {
+  return (...args) => {
+    if (W.busy) return Promise.resolve(false);
+    W.busy = (async () => {
+      try { return await fn(...args); } finally { W.busy = null; bar(); }
+    })();
+    bar();
+    return W.busy;
+  };
 }
+
+// the bar's buttons, the line beside them, what takes input: as the page's state is
+function bar() {
+  const b = !!W.busy;
+  const n = $("#game-note");
+  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." :
+    formsDirty() ? "Есть несохранённые правки." : "";
+  const rv = $("#game-revert");
+  if (rv) rv.disabled = b || !textDirty();
+  const sv = $("#game-save");
+  if (sv) sv.disabled = b || (W.tab === "file" && formsDirty());
+  for (const id of ["#game-reset", "#game-adopt"]) if ($(id)) $(id).disabled = b;
+  for (const id of ["#game-body", "#game-tabs", "#game-edits"]) if ($(id)) $(id).inert = b;
+}
+const note = bar;
 
 // 1 строка, 2 строки, 5 строк
 function plural(n, one, few, many) {
@@ -1452,15 +1519,21 @@ function savedWords(j) {
 }
 
 // a change of the layer: the request with the version read; {status, j}
+const REQUEST_MS = 30000;	// a change the device has not answered in this: given up
 async function layerRequest(method, what, body, ctype, version) {
   const headers = Object.assign({ "X-Layer-Version": version || W.r.layer_version || "" }, FROM_PAGE);
   if (ctype) headers["Content-Type"] = ctype;
+  const stop = new AbortController();
+  const late = setTimeout(() => stop.abort(), REQUEST_MS);
   let r, j = null;
   try {
-    r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/" + what, { method, headers, body });
-  } catch (e) { throw new Error("Приставка не отвечает. Проверьте кабель USB или Wi-Fi."); }
+    r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/" + what, { method, headers, body, signal: stop.signal });
+    try { j = await r.json(); } catch (e) { /* not JSON */ }
+  } catch (e) {
+    throw new Error(e.name === "AbortError" ? "Приставка не ответила за " + REQUEST_MS / 1000 + " с: записано ли, " +
+      "неизвестно. Перечитайте страницу." : "Приставка не отвечает. Проверьте кабель USB или Wi-Fi.");
+  } finally { clearTimeout(late); }
   if (r.status === 401) location.reload();
-  try { j = await r.json(); } catch (e) { /* not JSON */ }
   return { status: r.status, j: j || { error: "Ошибка " + r.status } };
 }
 
@@ -1566,7 +1639,7 @@ function fileTab() {
 }
 
 // the forms' edits saved (all of them, also those of the tabs not shown); true: saved
-async function saveForms(version) {
+async function formsSave(version) {
   const bad = [];
   for (const [sec, keys] of Object.entries(W.edits))
     for (const [key, v] of Object.entries(keys))
@@ -1580,21 +1653,21 @@ async function saveForms(version) {
     res = await layerRequest("PUT", "layer", JSON.stringify({ sections: W.edits }), "application/json", version);
   } catch (e) { say(e); return false; }
   const j = res.j;
-  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", saveForms);
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", formsSave);
   if (res.status !== 200) { say(new Error(j.error)); return false; }
   applied(j, savedWords(j) + ((j.warnings || []).length ? " Замечания: " + j.warnings.join("; ") : ""));
   return true;
 }
 
 // the text saved: the server makes the layer of it; true: saved
-async function saveText(version) {
+async function textSave(version) {
   if (formsDirty()) { banner("Сначала сохраните или отмените правки форм.", true); return false; }
   const text = W.text !== null && W.text !== undefined ? W.text : W.r.text;
   let res;
   try { res = await layerRequest("PUT", "text", text, "text/plain; charset=utf-8", version); }
   catch (e) { say(e); return false; }
   const j = res.j;
-  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", saveText);
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", textSave);
   if (res.status !== 200) {
     W.textErrors = j.errors || [];
     W.textWarnings = j.warnings || [];
@@ -1609,6 +1682,8 @@ async function saveText(version) {
   applied(j, (j.unchanged ? "Изменений нет: правки рецепта остались как были." : savedWords(j)) + kept);
   return true;
 }
+
+const saveForms = busy(formsSave), saveText = busy(textSave);
 
 // what is changed saved: the forms' or the text (the bar's button, the window of leaving)
 function saveChanged() {
@@ -1654,6 +1729,12 @@ async function leaveTab() {
 // leaving the page of the recipe (another page or game) with anything unsaved:
 // saved (its banner kept on the next page), dropped, or staying; false: stay
 async function gameMayLeave() {
+  if (W.busy) {	// a change on its way: nothing left to choose, its answer decides
+    await W.busy;
+    if (unsaved()) return false;	// refused: here, its error shown
+    carryBanner = { text: $("#banner").textContent, bad: $("#banner").classList.contains("bad") };
+    return true;
+  }
   if (!unsaved()) return true;
   const text = textDirty();
   const v = await ask(text ? "Текст рецепта не сохранён" : "Правки рецепта не сохранены", [h("p", null,
@@ -1687,8 +1768,7 @@ function renderTab() {
   $("#game-bar").hidden = t === "check" || t === "export" || !W.r.editable;
   $("#game-revert").hidden = t !== "file";
   $("#game-save").textContent = t === "file" ? "Сохранить текст" : "Сохранить";
-  $("#game-save").disabled = t === "file" && formsDirty();
-  note();
+  bar();
 }
 
 // a tab of the recipe chosen (its button, #game/F/TAB)
@@ -1751,19 +1831,21 @@ function saveGame() {
   return W.tab === "file" ? saveText() : saveForms();
 }
 
-async function resetGame(version) {
+async function resetRaw(version) {
   if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return false;
   let res;
   try { res = await layerRequest("DELETE", "layer", undefined, null, version); } catch (e) { say(e); return false; }
   const j = res.j;
-  if (res.status === 409 && j.code === "changed") return conflict(j, "Сбросить", resetGame);
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сбросить", resetRaw);
   if (res.status !== 200) { say(new Error(j.error)); return false; }
   W.textWarnings = [];
   applied(j, "Правки сброшены.");
   return true;
 }
 
-async function adoptGame() {
+const resetGame = busy(resetRaw);
+
+async function adoptRaw() {
   const pc = W.r.player_controls || {};
   if (!confirm("Перенести перестановку кнопок игрока (" + pc.value + ") в правки рецепта? Кнопки и подписи " +
     "перепишутся в [keys] и [labels], а своя перестановка игрока на приставке будет очищена " +
@@ -1774,6 +1856,7 @@ async function adoptGame() {
       (r.kept.length ? "; осталось у игрока: " + r.kept.map(p => p.from + "=" + p.to).join(", ") : ""));
   } catch (e) { say(e); }
 }
+const adoptGame = busy(adoptRaw);
 
 // #game/FOLDER[/TAB]: the same game shown already (only its tab in the address
 // changed): that tab, nothing read again (its unsaved changes stay)
@@ -1838,8 +1921,8 @@ async function savesPage() {
     const n = (byGame[g.folder] || []).length;
     const dl = h("button", { class: "secondary", disabled: !g.size && !g.has_layer },
       "Скачать копию");
-    dl.onclick = () => makeCopy(g.folder, note,
-      "Делаю копию…", name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage);
+    dl.onclick = guard(() => makeCopy(g.folder, note,
+      "Делаю копию…", name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage));
     return h("tr", null,
       h("td", { "data-label": "Игра" }, h("b", { class: "name" }, g.name),
         h("div", { class: "small" }, g.folder + (r.running === g.folder ? " — запущена" : ""))),
@@ -1857,9 +1940,9 @@ async function savesPage() {
   all.map(c => {
     const url = "/api/saves/copy/" + c.where + "/" + encodeURIComponent(c.name);
     const del = h("button", { class: "danger" }, "Удалить копию");
-    del.onclick = () => deleteCopy(c, names[c.folder] || (c.folder === "all" ? "все игры" : c.folder), url);
+    del.onclick = guard(() => deleteCopy(c, names[c.folder] || (c.folder === "all" ? "все игры" : c.folder), url));
     const back = h("button", { class: "secondary" }, "Восстановить");
-    back.onclick = () => restoreCopy(c);
+    back.onclick = guard(() => restoreCopy(c));
     return h("tr", null, h("td", { "data-label": "Копия" }, h("b", { class: "name" }, names[c.folder] || c.folder || c.name),
       h("div", { class: "small" }, copyDate(c) + (c.auto ? " · сделана сама после игры" : "")),
       h("div", { class: "small file" }, c.name)),
@@ -1917,10 +2000,10 @@ async function reportsPage() {
   r.reports.map(x => {
     const url = "/api/reports/" + x.where + "/" + encodeURIComponent(x.name);
     const del = h("button", { class: "danger" }, "Удалить отчёт");
-    del.onclick = async () => {
+    del.onclick = guard(async () => {
       if (!confirm("Удалить отчёт " + x.name + "?")) return;
       try { await api("DELETE", url); reportsPage(); } catch (e) { say(e); }
-    };
+    });
     return h("tr", null, h("td", null, h("span", { class: "file" }, x.name), h("div", { class: "small" }, when(x.time))),
       h("td", { "data-label": "Где" }, x.where === "card" ? "карта игр, reports" : "память приставки"),
       h("td", { "data-label": "Размер" }, mb(x.size)),
@@ -1967,7 +2050,7 @@ async function updateFiles() {
         } catch (e) { say(e); }
       };
       const go = h("button", { disabled: !f.fits }, "Установить");
-      go.onclick = async () => {
+      go.onclick = guard(async () => {
         if (!confirm("Установить обновление " + f.version + "? Нынешняя система останется: если новая " +
             "не запустится, приставка вернётся к ней.")) return;
         try {
@@ -1977,12 +2060,12 @@ async function updateFiles() {
             updateState(); updateFiles();
           });
         } catch (e) { say(e); }
-      };
+      });
       const del = h("button", { class: "danger", disabled: !f.removable }, "удалить файл");
-      del.onclick = async () => {
+      del.onclick = guard(async () => {
         if (!confirm("Удалить файл " + f.name + " с приставки?")) return;
         try { await api("DELETE", "/api/files/updates/" + encodeURIComponent(f.name)); updateFiles(); } catch (e) { say(e); }
-      };
+      });
       return h("div", { class: "entry" }, h("div", { class: "title" }, f.version || f.name),
         h("div", { class: "meta" }, f.path + " · " + mb(f.size) +
           (f.fits ? "" : " · не для этой приставки (" + (f.firmware || "?") + ")")),
@@ -1992,14 +2075,14 @@ async function updateFiles() {
 }
 
 function setupUpdate() {
-  $("#update-reboot").onclick = async () => {
+  $("#update-reboot").onclick = guard(async () => {
     if (!confirm("Перезагрузить приставку сейчас?")) return;
     try { banner((await api("POST", "/api/reboot")).text); } catch (e) { say(e); }
-  };
-  $("#update-switch").onclick = async () => {
+  });
+  $("#update-switch").onclick = guard(async () => {
     if (!confirm("Перезагрузить приставку с запасной системой? Нынешняя станет запасной.")) return;
     try { banner((await api("POST", "/api/update/switch")).text); } catch (e) { say(e); }
-  };
+  });
 }
 
 pages.update = () => {
@@ -2016,13 +2099,13 @@ $("#game-save").onclick = () => saveGame();
 $("#game-reset").onclick = () => resetGame();
 $("#game-revert").onclick = revertText;
 $("#game-adopt").onclick = adoptGame;
-$("#saves-all").onclick = () => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
-  name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage);
-$("#report-make").onclick = () => makeReport("", $("#report-note")).then(reportsPage);
+$("#saves-all").onclick = guard(() => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
+  name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage));
+$("#report-make").onclick = guard(() => makeReport("", $("#report-note")).then(reportsPage));
 setupDrops();
 setupUpdate();
 window.addEventListener("hashchange", show);
 window.addEventListener("beforeunload", e => {
-  if (uploading || unsaved()) { e.preventDefault(); e.returnValue = ""; }
+  if (uploading || unsaved() || W.busy) { e.preventDefault(); e.returnValue = ""; }
 });
 show();

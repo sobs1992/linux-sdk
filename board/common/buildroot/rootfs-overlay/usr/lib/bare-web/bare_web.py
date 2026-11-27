@@ -1181,12 +1181,17 @@ def ini_merge(base, layer):
     return out
 
 
-def ini_sections(entries):
+def ini_sections(entries, names=None):
     """{section: {key: value}} (lower case; a list key: [values]; else the
-    last value, as the readers take it)"""
+    last value, as the readers take it); names: the keys of [env] spelled so
+    (effective_env(): as the game gets them), else as in entries"""
     out = {}
     for s, k, v in entries:
-        s, k = s.lower(), k.lower()
+        if spelled(s):
+            k = (names or {}).get((s.lower(), k.lower()), k)
+        else:
+            k = k.lower()
+        s = s.lower()
         d = out.setdefault(s, {})
         if is_list(s, k):
             if v:
@@ -1226,15 +1231,55 @@ def layer_text(entries, folder, base_path):
     return "\n".join(lines) + "\n"
 
 
-def respell(entries, *known):
-    """entries (the forms', in lower case) with the keys of [env] spelled as
-    known (the game's ini, then the layer of now: a key only the layer has, as
-    the File tab wrote it): the game gets the variable it had"""
-    names = {}
-    for ents in known:
-        for s, k, _ in ents:
-            names.setdefault((s.lower(), k.lower()), (s, k))
-    return [names.get((s.lower(), k.lower()), (s, k)) + (v,) if spelled(s) else (s, k, v) for s, k, v in entries]
+def effective_env(base, layer):
+    """The spelling of [env]'s keys as the game gets them: of the effective
+    recipe, the game's ini (base entries) merged with the layer (entries) by
+    ini_layer.c's rules (ini_merge()): {(section, key) in lower case: key}.
+    Everything shown or compared (the File tab's text, the forms' data, "Мои
+    правки", the export, "nothing changed") takes [env]'s spelling from here."""
+    out = {}
+    for s, k, _ in ini_merge(base, layer or []):
+        if spelled(s):
+            out[(s.lower(), k.lower())] = k
+    return out
+
+
+def respell(entries, desired, base, now):
+    """the forms' layer (entries: layer_diff() in lower case) with [env]'s keys
+    as the game gets them now (effective_env() of the layer of now: now). A key
+    spelled otherwise than in the game's ini is written as the File tab writes
+    it: the game's dropped first, then that spelling (with the forms' value;
+    one the forms left as the game's: that value, the spelling kept); a key the
+    forms dropped from their edits is the game's again, spelling and all"""
+    names = effective_env(base, now)
+    base_name = {}
+    for s, k, _ in base:
+        if spelled(s):
+            base_name.setdefault((s.lower(), k.lower()), (s, k))
+    out, done = [], set()
+    for s, k, v in entries:
+        key = (s.lower(), k.lower())
+        if not spelled(s):
+            out.append((s, k, v))
+            continue
+        done.add(key)
+        name, b = names.get(key, k), base_name.get(key)
+        if b and b[1] != name:
+            out.append((b[0], b[1], ""))
+            if v:
+                out.append((b[0], name, v))
+        else:
+            out.append((b[0] if b else s, b[1] if b else name, v))
+    for s, keys in desired.items():
+        if not spelled(s) or not isinstance(keys, dict):
+            continue
+        for k, v in keys.items():
+            key = (s.lower(), str(k).lower())
+            b, name = base_name.get(key), names.get(key)
+            if key in done or not b or not name or b[1] == name or not str(v).strip():
+                continue
+            out += [(b[0], b[1], ""), (b[0], name, str(v).strip())]
+    return out
 
 
 def layer_diff(desired, base):
@@ -1321,14 +1366,17 @@ MODE_RE = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 
 def value_problem(kind, s, k, v):
     """why value v of [s] k is not one the readers take (None: it is), and
-    a warning (an unknown key)"""
+    a warning (an unknown key); s and k as written (the words name them so),
+    looked up in any case"""
+    name, sec_name = k, s
+    s, k = s.lower(), k.lower()
     if any(ord(c) < 32 for c in v) or len(v.encode()) > 900:
         return "%s: управляющие символы или слишком длинно" % k, None
     if v[:1] in (";", "#") or COMMENT_RE.search(v):
         return "%s: «;» или «#» после пробела читается как комментарий" % k, None
     e = schema_keys(kind).get((s, k))
     if e is None:
-        return None, "%s%s: ключа нет в схеме, записан как текст" % ("[%s] " % s if s else "", k)
+        return None, "%s%s: ключа нет в схеме, записан как текст" % ("[%s] " % sec_name if s else "", name)
     if v == "":
         return None, None
     t = e["type"]
@@ -1511,16 +1559,21 @@ class Recipe:
             return out
         out["layer_version"] = layer_version(self)
         raw = self.layer_raw()
-        layer, err = None, None
+        layer, err, lents = None, None, []
         if raw is not None:
             try:
-                layer = ini_sections(ini_parse(raw, strict=True))
+                lents = ini_parse(raw, strict=True)
             except IniError as e:
                 err = str(e)
             long_line = self.base_too_long()
             if long_line and not err:
                 err = ("строка %d ini игры длиннее %d байт: приставка правки не применяет"
                        % (long_line, LAYER_LINE_MAX))
+        base = self.base_entries()
+        # [env]'s spelling: the effective recipe's (a layer bare_app does not take: the game's)
+        names = effective_env(base, lents if not err else [])
+        if raw is not None and not (err and not lents):
+            layer = ini_sections(lents, names)
         eff, src = self.effective()
         # the File tab's text: the game's ini with the layer written into it (as
         # the export makes it), the game's comments kept; a layer bare_app does
@@ -1528,8 +1581,8 @@ class Recipe:
         base_text = read(self.base_path, 1 << 20) or ""
         out["text"] = merge_text(base_text, ini_parse(raw, strict=True)) \
             if raw is not None and layer is not None and not err else base_text
-        out.update(base=ini_sections(self.base_entries()), layer=layer, layer_text=raw,
-                   layer_problem=err, effective=ini_sections(eff), effective_source=src,
+        out.update(base=ini_sections(base, names), layer=layer, layer_text=raw,
+                   layer_problem=err, effective=ini_sections(eff, names), effective_source=src,
                    defaults=defaults_of(self.kind))
         key = self.g.get("key")
         conf = conf_values() if key else {}
@@ -1696,6 +1749,7 @@ def merge_text(base_text, layer):
     section (a section the base has not at the end)"""
     def low(sk):
         return (sk[0].lower(), sk[1].lower())
+    names = effective_env(ini_parse(base_text), layer)
     lists, scalars, order = {}, {}, []
     for sec, k, v in layer:
         key = low((sec, k))
@@ -1732,7 +1786,7 @@ def merge_text(base_text, layer):
             done.add(key)
         elif key in scalars:
             if key not in done and scalars[key][1]:
-                out.append("%s = %s" % (cstrip(k), scalars[key][1]))
+                out.append("%s = %s" % (names.get(key, cstrip(k)) if spelled(sec) else cstrip(k), scalars[key][1]))
             done.add(key)
         else:
             out.append(raw)
@@ -1871,6 +1925,30 @@ def text_entries(text):
     return out, errors
 
 
+CHAR_NAMES = {0xa0: "неразрывный пробел", 0x2007: "неразрывный пробел цифры", 0x202f: "узкий неразрывный пробел",
+              0x200b: "пробел нулевой ширины", 0x200c: "разделитель нулевой ширины", 0x200d: "соединитель нулевой ширины",
+              0x2060: "соединитель слов", 0xfeff: "метка порядка байтов (BOM)", 0x2028: "разделитель строк",
+              0x2029: "разделитель абзацев", 0x85: "следующая строка (NEL)", 0x09: "табуляция", 0x20: "пробел",
+              0xad: "мягкий перенос"}
+
+
+def odd_chars(name, allowed):
+    """", содержит неразрывный пробел (U+00A0), «ж» (U+0436)": the characters of
+    name it may not have, each named with its code (an invisible one too)"""
+    import unicodedata
+    out = []
+    for c in name:
+        if (c.isascii() and c.isalnum()) or c in allowed:
+            continue
+        word = CHAR_NAMES.get(ord(c))
+        if word is None:
+            word = "«%s»" % c if c.isprintable() and not c.isspace() else unicodedata.name(c, "знак").lower()
+        item = "%s (U+%04X)" % (word, ord(c))
+        if item not in out:
+            out.append(item)
+    return ", содержит " + ", ".join(out) if out else ""
+
+
 def text_layer(kind, text, base):
     """the layer of the recipe's text over the game's ini (base: its entries):
     (layer entries, the text's meaning, errors [(line, why)], warnings
@@ -1916,12 +1994,12 @@ def text_layer(kind, text, base):
         if want.get(key) == bc.get(key):
             continue
         if not SECTION_RE.match(s):
-            errors.append((n, "имя раздела [%s]: только латиница, цифры, «_», «.», «-»" % s))
+            errors.append((n, "имя раздела [%s]%s: только латиница, цифры, «_», «.», «-»" % (s, odd_chars(s, "_.-"))))
             continue
         if not KEY_RE.match(k):
-            errors.append((n, "имя ключа «%s»: только латиница, цифры, «_», «.», «+», «-»" % k))
+            errors.append((n, "имя ключа «%s»%s: только латиница, цифры, «_», «.», «+», «-»" % (k, odd_chars(k, "_.+-"))))
             continue
-        e, w = value_problem(kind, s.lower(), k.lower(), v)
+        e, w = value_problem(kind, s, k, v)
         if e:
             errors.append((n, e))
         if w:
@@ -3758,7 +3836,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     now = ini_parse(r.layer_raw() or "", strict=True)
                 except IniError:
                     now = []
-                entries = respell(layer_diff(desired, ini_sections(base)), base, now)
+                # (the forms' sections are in lower case, [env]'s too: the game's ini's alike)
+                entries = respell(layer_diff(desired, lower_sections(ini_sections(base))), desired, base, now)
                 told = put_layer(r, entries)
         except Refused as e:
             return self.refused(e)
