@@ -143,36 +143,35 @@ async function mayLeave() {
 function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
 
 // The tab's history holds only the addresses shown, in their order: each entry
-// knows its place (history.state.i); a way off a recipe that stays (the answer
-// «Остаться», a refused save) goes back to the recipe's entry by history.go()
-// (a new entry: one back; back or forward: as far as it went), so no entry is
-// rewritten into another address.
+// shown is given its place (history.state.i: one more than the entry it came
+// from, or its own when it is gone back or forward to). A way off a recipe
+// that stays (the answer «Остаться», a refused save) undoes that very move by
+// history.go(): a new entry (a link, a menu item, an address typed: no place
+// yet): one back; back or forward: as far the other way. No entry is rewritten
+// into another address; the move back is the recipe's own address again,
+// shown as a change of its tab (nothing read again, nothing lost).
 let histIndex = 0;	// the place of the entry shown
-let undoing = 0;	// hash changes of that history.go() to come: not shown
 let leaving = false;	// a way off a recipe being asked about: other changes meanwhile wait
 function placeOfEntry() { const s = history.state; return s && typeof s.i === "number" ? s.i : null; }
 if (placeOfEntry() === null) history.replaceState({ i: 0 }, "", location.href);
 histIndex = placeOfEntry();
 
 async function show() {
-  if (undoing) { undoing--; return; }	// back on the recipe shown: nothing to do
   if (leaving) return;
   // off the recipe of a game (another page, another game: a menu item, a
-  // link, back or forward) with unsaved changes: asked first
-  const prev = shownHash;
+  // link, an address typed, back or forward) with unsaved changes: asked first
+  const prev = shownHash, cur = placeOfEntry();
   if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
     leaving = true;
     let go;
     try { go = await mayLeave(); } finally { leaving = false; }
     if (!go) {
-      const cur = placeOfEntry();	// where the address is now (it may have moved again meanwhile)
       const steps = cur === null ? -1 : histIndex - cur;
-      if (steps) { undoing++; history.go(steps); }
+      if (steps) history.go(steps);
       return;
     }
   }
-  const here = placeOfEntry();	// (the address may have moved while it was asked)
-  histIndex = here === null ? histIndex + 1 : here;
+  histIndex = cur === null ? histIndex + 1 : cur;
   history.replaceState({ i: histIndex }, "", location.href);
   shownHash = location.hash;
   // #part, or #game/FOLDER: a game's page
