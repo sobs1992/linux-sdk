@@ -2785,6 +2785,63 @@ class TextTest(unittest.TestCase):
         self.assertIsNotNone(ini_tool())
 
 
+class PageTest(unittest.TestCase):
+    """the page's own rules (app.js) run in node: the install page's one field
+    (C2: where a file goes, docs/ui-polish-plan.md)"""
+
+    def kinds(self, cases):
+        js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
+        part = js[js.index("// UPLOAD-KIND-BEGIN"):js.index("// UPLOAD-KIND-END")]
+        prog = part + "\nconst cases = %s;\nconsole.log(JSON.stringify(cases.map(c => uploadKind(c[0], c[1], c[2]))));\n" \
+            % json.dumps(cases)
+        r = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_upload_kind(self):
+        need = ["d3dx9_43.dll", "arial*.ttf", "vcmi-hota.zip"]
+        cases = [
+            # (name, the names dropped with it, the needs of the install folder) -> what
+            (("setup_pirates_1.0.exe", [], []), {"place": "install"}),
+            (("setup_pirates_1.0-1.bin", [], []), {"place": "install"}),
+            (("Game Installer.exe", ["Game Installer.exe", "game installer-1.bin"], []), {"place": "install"}),
+            (("directx_Jun2010_redist.exe", [], []), {"place": "redist"}),
+            (("D3DX9_43.dll", [], need), {"place": "redist"}),
+            (("Arial Bold.ttf", [], []), {"place": "redist"}),
+            (("arialbd.ttf", [], need), {"place": "redist"}),
+            (("vcmi-hota.zip", [], need), {"place": "redist"}),
+            (("x.cab", [], []), {"place": "redist"}),
+            (("update-2026-11-27.upd", [], []), "refuse"),
+            (("saves-pirates-2026-11-27_10-00-00.zip", [], []), "refuse"),
+            (("recipe-pirates-ogu-2026-11-27.zip", [], []), "refuse"),
+            (("vcredist_x86.exe", [], []), ["install", "redist"]),
+            (("game.exe", [], []), ["install", "redist"]),
+            (("Game.zip", [], []), ["redist"]),
+            (("readme.txt", [], []), ["redist"]),
+        ]
+        got = self.kinds([c[0] for c in cases])
+        for (args, want), k in zip(cases, got):
+            with self.subTest(name=args[0]):
+                if want == "refuse":
+                    self.assertIn("refuse", k)
+                elif isinstance(want, list):
+                    self.assertEqual(k.get("choices"), want, k)	# the page asks: never a guess
+                    self.assertTrue(k.get("ask"))
+                else:
+                    self.assertEqual(k, want)
+
+    def test_install_page_one_field(self):
+        html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
+        page = html[html.index('id="page-install"'):html.index('id="page-games"')]
+        self.assertEqual(page.count('class="drop"'), 1)
+        self.assertIn('data-place="auto"', page)
+        for f in ("app.js", "index.html", "app.css"):
+            with open(os.path.join(STATIC, f), encoding="utf-8") as fh:
+                self.assertNotIn("Тонк", fh.read(), f)	# C6: «Дополнительно»
+
+
+
 def pe_i386(tag=b""):
     """a file game-install takes for a 32-bit Windows DLL (MZ, PE, machine 0x14c)"""
     h = bytearray(b"MZ" + b"\0" * 0x3a + (0x40).to_bytes(4, "little"))

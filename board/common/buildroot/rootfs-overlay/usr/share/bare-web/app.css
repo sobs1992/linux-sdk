@@ -25,10 +25,13 @@ a { color: var(--accent); }
 .banner { background: #fff4e5; border: 1px solid #f5c27a; color: #6b3a00; padding: 10px 14px;
   border-radius: 8px; margin: 8px 0 12px; }
 .banner.bad { background: #fdecec; border-color: #f1a2a2; color: #7a1010; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
 .card .k { color: var(--dim); font-size: 13px; }
-.card .v { font-size: 17px; margin-top: 2px; word-break: break-word; }
+/* a value is one line (a long one cut with "…", whole in its tooltip); what
+   goes with it on the line under it */
+.card .v { font-size: 17px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .sub { color: var(--dim); font-size: 13px; margin-top: 1px; }
 .meter { height: 6px; background: #e7eaf0; border-radius: 3px; margin-top: 8px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--accent); }
 button, .button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: #fff;
@@ -81,7 +84,7 @@ td.key { width: 30%; }
 td.key code { font-weight: 600; }
 .field .vals { margin-bottom: 2px; }
 .field .vals b { font-weight: 500; color: #384152; }
-.field .edit { font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; max-width: 420px; }
+.field .edit { min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; max-width: 420px; }
 .field textarea.edit { font: 13px/1.4 ui-monospace, Consolas, monospace; }
 .field .err { color: var(--bad); font-size: 13px; }
 .drop-key { display: block; }
@@ -100,7 +103,7 @@ button.pad:active { background: var(--accent); color: #fff; }
 .stick .cross { grid-template-columns: repeat(3, 40px); }
 pre.live { background: #10141c; color: #d6dbe4; padding: 12px; border-radius: 8px; overflow: auto; max-height: 40vh;
   font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; }
-/* the workshop's list, "my edits", the blocks of "Тонкое" */
+/* the workshop's list, "my edits", the blocks of "Дополнительно" */
 input.search { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; width: 100%; max-width: 420px; }
 tr.link { cursor: pointer; }
 tr.link:hover td { background: #f6f8fb; }
@@ -115,3 +118,80 @@ tr.link:hover td { background: #f6f8fb; }
 details { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; }
 details > summary { cursor: pointer; padding: 8px 12px; font-weight: 600; }
 details > table { border: none; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
+
+/* the status page: the games launched last, the actions often wanted */
+.status-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 24px; }
+ul.recent { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+ul.recent li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+ul.recent li:last-child { border-bottom: none; }
+ul.recent li .small { white-space: nowrap; }
+.quick { display: flex; flex-wrap: wrap; gap: 8px; }
+/* the install page: a file the page asks about */
+.up.ask { border-color: #f5c27a; background: #fffaf0; }
+.up .actions { margin: 6px 0 0; }
+/* the games' page: the log under its game's row; the buttons of a game */
+td.acts .logs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+td.acts .logs button { margin: 0; }
+td.acts .logs .none { margin-right: 12px; }
+td.acts .del { margin-top: 8px; }
+button.log.on { background: var(--accent); color: #fff; }
+tr.logrow > td { background: #f6f8fb; padding: 8px 10px 12px; }
+tr.logrow .logview { margin-top: 0; }
+tr.logrow h3 { margin: 4px 0; font-size: 15px; }
+td .button.secondary, td button.secondary { white-space: nowrap; }
+/* the File tab: the recipe's text with its line numbers */
+.code-box { display: flex; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
+.code-box .gutter, .code-box textarea.code { font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; margin: 0;
+  padding: 8px 6px; height: 62vh; min-height: 300px; }
+.code-box .gutter { color: #98a2b3; background: #f6f8fb; text-align: right; overflow: hidden; user-select: none;
+  border-right: 1px solid var(--line); min-width: 3.5em; }
+.code-box .gutter span { display: block; }
+.code-box .gutter span.bad { color: #fff; background: var(--bad); border-radius: 3px; }
+.code-box textarea.code { flex: 1; border: none; resize: none; white-space: pre; overflow: auto; tab-size: 4;
+  outline: none; color: var(--fg); background: var(--card); min-width: 0; }
+.code-box textarea.code[readonly] { background: #f4f5f7; color: var(--dim); }
+.code-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px #1f6feb33; }
+.text-errors { background: #fdecec; border: 1px solid #f1a2a2; color: #7a1010; border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.text-errors ul { margin: 4px 0 0; padding-left: 18px; }
+.text-errors a { color: #7a1010; font-weight: 600; }
+/* the saves' page */
+.file { word-break: break-all; }
+td.acts > .del-copy { display: inline-block; margin-left: 12px; }
+/* a window of the page (ask()) */
+.modal-back { position: fixed; inset: 0; background: #1d233080; display: flex; align-items: center; justify-content: center;
+  z-index: 100; padding: 16px; }
+.modal { background: var(--card); border-radius: 12px; padding: 16px 20px; max-width: 460px; width: 100%;
+  box-shadow: 0 12px 40px #0004; }
+.modal h2 { margin: 0 0 8px; font-size: 18px; }
+.modal .actions { justify-content: flex-end; margin-top: 16px; }
+.modal button:focus { outline: 3px solid #1f6feb66; outline-offset: 2px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0 0; }
+dl.facts dt { color: var(--dim); }
+dl.facts dd { margin: 0; min-width: 0; }
+
+/* a phone: the menu one row that scrolls, the tables as cards (no page wider than the screen) */
+@media (max-width: 700px) {
+  header { flex-wrap: nowrap; padding: 0 0 0 12px; gap: 8px; }
+  .brand { white-space: nowrap; padding: 10px 0; font-size: 14px; }
+  .brand span { display: none; }
+  nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  nav::-webkit-scrollbar { display: none; }
+  nav a { white-space: nowrap; padding: 11px 9px; font-size: 14px; }
+  main { padding: 8px 12px 40px; }
+  h1 { font-size: 21px; }
+  table.resp, table.resp tbody, table.resp tr, table.resp td { display: block; width: 100%; }
+  table.resp { border: none; background: none; }
+  table.resp tr:first-child:has(th) { display: none; }
+  table.resp tr { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: 0 0 8px; padding: 6px 0; }
+  table.resp td { border: none; padding: 3px 12px; }
+  table.resp td[data-label]:not(:first-child)::before { content: attr(data-label) ": "; color: var(--dim); font-size: 13px; }
+  table.resp tr.logrow { padding: 0; margin-top: -4px; }
+  table.resp tr.logrow > td { border-radius: 10px; padding: 8px; }
+  td.acts > .del-copy { display: block; margin: 8px 0 0; }
+  .logview pre { max-height: 60vh; }
+  .code-box .gutter, .code-box textarea.code { height: 55vh; font-size: 12px; }
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tabs .tab { white-space: nowrap; padding: 8px 10px; }
+  table.ctl, details > table { display: block; overflow-x: auto; }
+  .bar { flex-wrap: wrap; }
+}
