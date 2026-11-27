@@ -2673,7 +2673,13 @@ class TextTest(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", PORT), timeout=10) as so:
             so.sendall(b"PUT /api/recipe/txt/text HTTP/1.1\r\n" + HOSTB +
                        b"Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % ((256 << 10) + 1))
-            answer = so.recv(4096).decode()
+            answer = b""
+            while True:	# the answer whole: the server closes after it
+                b = so.recv(4096)
+                if not b:
+                    break
+                answer += b
+            answer = answer.decode()
         self.assertTrue(answer.startswith("HTTP/1.1 413"), answer)
         self.assertIn("256", answer)
         # just within: read, refused by its lines

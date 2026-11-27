@@ -658,7 +658,7 @@ def audio_status(state):
         v = conf.get(key, "")
         if v.isdigit():
             levels[sink] = int(v)
-    now = state.get("audio") if not state.get("stale") and isinstance(state.get("audio"), dict) else None
+    now = state.get("audio") if isinstance(state.get("audio"), dict) else None	# game_state(): none when stale
     return {"out": out if out in AUDIO_OUT else ("auto" if conf else None), "levels": levels, "now": now}
 
 
