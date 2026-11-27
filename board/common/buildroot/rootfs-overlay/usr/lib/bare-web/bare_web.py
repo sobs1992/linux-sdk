@@ -72,6 +72,11 @@ password (Wi-Fi is later, with a PIN on the screen).
                                    as now: nothing written ("unchanged"); errors
                                    400 with their lines [{line, text}]
   DELETE /api/recipe/FOLDER/layer  the layer removed, "reload"
+                                   (PUT layer, PUT text, DELETE: the header
+                                   X-Layer-Version = GET's layer_version, the
+                                   layer the page read; another one now: 409
+                                   {code: changed, layer_version, layer_text},
+                                   nothing written; none: 428)
   POST /api/recipe/FOLDER/adopt-controls  the player's buttons (controls.<key>)
                                    into the layer's [keys] and [labels], then
                                    dropped from bare_app.conf (import-settings)
@@ -1092,34 +1097,56 @@ class IniError(Exception):
     pass
 
 
+# What bare_app's readers (ini.c, ini_layer.c, bare_app_wine: fgets(), isspace()
+# of the C locale) take for blanks and line ends: these bytes only. Python's own
+# (str.strip(), \s, splitlines()) take Unicode's too (NBSP, U+2028, U+0085...),
+# which the readers keep as part of a key or a value.
+CWS = " \t\n\v\f\r"
+COMMENT_RE = re.compile(r"[ \t\n\v\f\r][;#]")	# a comment after a value
+
+
+def cstrip(s):
+    return s.strip(CWS)
+
+
+def clines(text):
+    """the lines as fgets() reads them (a "\\r" before "\\n" is a blank of the line)"""
+    return text.split("\n")
+
+
 def ini_parse(text, strict=False):
     """(section, key, value) of ini text as bare_app's ini.c reads it; strict:
     a line that is not one of a layer (ini_layer_check()) raises IniError"""
     out = []
     sec = ""
-    for n, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if strict and (any(ord(c) < 32 and c != "\t" for c in raw) or len(raw.encode()) > LAYER_LINE_MAX):
+    lines = clines(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for n, raw in enumerate(lines, 1):
+        line = cstrip(raw)
+        if strict and (any((ord(c) < 32 and c not in "\t\r") or ord(c) == 127 for c in raw) or
+                       len(raw.encode()) > LAYER_LINE_MAX):
             raise IniError("строка %d: управляющие символы или длиннее 1000 байт" % n)
         if not line or line[0] in ";#":
             continue
         if line[0] == "[":
             e = line.find("]")
-            if strict and (e < 0 or line[e + 1:].strip()):
+            rest = line[e + 1:] if e >= 0 else ""	# nothing, or a comment after a blank (check_line())
+            if strict and (e < 0 or (cstrip(rest) and not (rest[:1] in CWS and cstrip(rest)[0] in ";#"))):
                 raise IniError("строка %d: секция без «]»" % n)
-            sec = (line[1:e] if e > 0 else line[1:]).strip()[:63]
+            sec = cstrip(line[1:e] if e > 0 else line[1:])[:63]
             continue
         k, eq, v = line.partition("=")
         if not eq:
             if strict:
                 raise IniError("строка %d: нет «=»" % n)
             continue
-        v = v.strip()
-        m = re.search(r"\s[;#]", v)
+        v = cstrip(v)
+        m = COMMENT_RE.search(v)
         if m:
-            v = v[:m.start()].rstrip()
-        if k.strip():
-            out.append((sec, k.strip(), v))
+            v = cstrip(v[:m.start()])
+        if cstrip(k):
+            out.append((sec, cstrip(k), v))
     return out
 
 
@@ -1197,6 +1224,17 @@ def layer_text(entries, folder, base_path):
         lines += ["", "[%s]" % s]
         lines += ["%s = %s" % (k, v) if v else "%s =" % k for es, k, v in entries if es == s]
     return "\n".join(lines) + "\n"
+
+
+def respell(entries, *known):
+    """entries (the forms', in lower case) with the keys of [env] spelled as
+    known (the game's ini, then the layer of now: a key only the layer has, as
+    the File tab wrote it): the game gets the variable it had"""
+    names = {}
+    for ents in known:
+        for s, k, _ in ents:
+            names.setdefault((s.lower(), k.lower()), (s, k))
+    return [names.get((s.lower(), k.lower()), (s, k)) + (v,) if spelled(s) else (s, k, v) for s, k, v in entries]
 
 
 def layer_diff(desired, base):
@@ -1286,7 +1324,7 @@ def value_problem(kind, s, k, v):
     a warning (an unknown key)"""
     if any(ord(c) < 32 for c in v) or len(v.encode()) > 900:
         return "%s: управляющие символы или слишком длинно" % k, None
-    if v[:1] in (";", "#") or re.search(r"\s[;#]", v):
+    if v[:1] in (";", "#") or COMMENT_RE.search(v):
         return "%s: «;» или «#» после пробела читается как комментарий" % k, None
     e = schema_keys(kind).get((s, k))
     if e is None:
@@ -1471,6 +1509,7 @@ class Recipe:
                "running": running_game(st) == self.folder}
         if not out["editable"]:
             return out
+        out["layer_version"] = layer_version(self)
         raw = self.layer_raw()
         layer, err = None, None
         if raw is not None:
@@ -1518,9 +1557,40 @@ NO_LOCK = NoLock()
 
 
 class Refused(Exception):
-    def __init__(self, status, text):
+    def __init__(self, status, text, **more):
         super().__init__(text)
         self.status = status
+        self.more = more
+
+
+# The version of a layer the page read (GET /api/recipe: layer_version): the
+# start of its file's SHA-256 (16 hex), "none" without one. A change of the
+# layer (PUT text, PUT layer, DELETE) names the version it was made from in the
+# header X-Layer-Version: another one (the layer was saved meanwhile: another
+# tab, the device's healing) is 409 and nothing is written, so that no save ever
+# drops a change made after the page read the recipe.
+VERSION_HEADER = "X-Layer-Version"
+STALE = ("Рецепт на приставке изменился после того, как страница его прочитала (другая вкладка или "
+         "приставка сохранила правки). Ничего не записано.")
+
+
+def layer_version(r):
+    if not r.layer_path or not os.path.lexists(r.layer_path):
+        return "none"
+    try:
+        with open(r.layer_path, "rb") as f:
+            return hashlib.sha256(f.read(LAYER_MAX + 1)).hexdigest()[:16]
+    except OSError:
+        return "unreadable"
+
+
+def version_check(r, given):
+    """Refused unless given is the version of the layer now (under RECIPE_LOCK)"""
+    if not given:
+        raise Refused(428, "Нет метки версии правок (%s): обновите страницу." % VERSION_HEADER)
+    now = layer_version(r)
+    if given != now:
+        raise Refused(409, STALE, code="changed", layer_version=now, layer_text=r.layer_raw())
 
 
 def recipe_of(folder, st=None):
@@ -1639,27 +1709,30 @@ def merge_text(base_text, layer):
             order.append(key)
     out, done = [], set()
     sec, sec_end = "", {}
-    for raw in base_text.splitlines():
-        line = raw.strip()
+    lines = clines(base_text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for raw in lines:
+        line = cstrip(raw)
         if line.startswith("["):
             e = line.find("]")
-            sec = (line[1:e] if e > 0 else line[1:]).strip()[:63]
+            sec = cstrip(line[1:e] if e > 0 else line[1:])[:63]
             out.append(raw)
             sec_end[sec.lower()] = len(out)
             continue
         k, eq, _ = line.partition("=")
-        if not line or line[0] in ";#" or not eq or not k.strip():
+        if not line or line[0] in ";#" or not eq or not cstrip(k):
             out.append(raw)
             sec_end[sec.lower()] = len(out)
             continue
-        key = low((sec, k.strip()))
+        key = low((sec, cstrip(k)))
         if key in lists:
             if key not in done:
                 out += ["%s = %s" % (lk, lv) for lk, lv in lists[key]]
             done.add(key)
         elif key in scalars:
             if key not in done and scalars[key][1]:
-                out.append("%s = %s" % (k.strip(), scalars[key][1]))
+                out.append("%s = %s" % (cstrip(k), scalars[key][1]))
             done.add(key)
         else:
             out.append(raw)
@@ -1680,7 +1753,7 @@ def merge_text(base_text, layer):
         else:
             new_secs.append((sname, lines))
     if "" in dict(new_secs):	# a top key, the base has no line at the top: before its first section
-        at = next((i for i, l in enumerate(out) if l.strip().startswith("[")), len(out))
+        at = next((i for i, l in enumerate(out) if cstrip(l).startswith("[")), len(out))
         out[at:at] = dict(new_secs).pop("") + [""]
         new_secs = [x for x in new_secs if x[0]]
     for sname, lines in new_secs:
@@ -1700,10 +1773,22 @@ def merge_text(base_text, layer):
 TEXT_MAX = 256 << 10	# bytes of a recipe's text taken (the largest recipe: 5.5 KB)
 
 
+# sections whose keys' spelling reaches the game: [env] of a game.ini (native.c
+# makes "KEY=value" of the key as it is). Everywhere else the readers compare
+# keys in any case (strcasecmp, bare_app_wine lower-cases them), and so does the
+# merge (ini_layer.c same()): a layer's key replaces the game's of any case, the
+# effective file keeps the game's spelling of it.
+CASE_SECTIONS = ("env",)
+
+
+def spelled(sec):
+    return sec.lower() in CASE_SECTIONS
+
+
 def canon(entries):
-    """the meaning of ini entries as the readers take them: {(section, key)
-    in lower case: ("s", the last value) or ("l", (the non-empty values in
-    order))}; a list with no value is none"""
+    """the meaning of ini entries as the game gets them: {(section, key) in
+    lower case: ("s", the last value[, the key as spelled: [env]]) or ("l",
+    (the non-empty values in order))}; a list with no value is none"""
     out = {}
     for s, k, v in entries:
         key = (s.lower(), k.lower())
@@ -1711,21 +1796,21 @@ def canon(entries):
             if v:
                 out[key] = ("l", out.get(key, ("l", ()))[1] + (v,))
         else:
-            out[key] = ("s", v)
+            out[key] = ("s", v, k) if spelled(s) else ("s", v)
     return out
 
 
 def comment_lines(text):
     """the comments of an ini text (whole lines and those after a value), in order"""
     out = []
-    for raw in text.splitlines():
-        line = raw.strip()
+    for raw in clines(text):
+        line = cstrip(raw)
         if line[:1] in (";", "#"):
             out.append(line)
         elif "=" in line:
-            m = re.search(r"\s[;#]", line.partition("=")[2])
+            m = COMMENT_RE.search(line.partition("=")[2])
             if m:
-                out.append(line.partition("=")[2][m.start():].strip())
+                out.append(cstrip(line.partition("=")[2][m.start():]))
     return out
 
 
@@ -1744,27 +1829,28 @@ def text_decode(body):
 
 def text_entries(text):
     """(line, section, key, value) of each value of the text as the readers
-    read it, and the errors of its syntax [(line, why)]: what a layer may not
-    have (ini_layer.c check_line()), a line too long for the readers"""
+    read it (their blanks only: CWS), and the errors of its syntax [(line,
+    why)]: what a layer may not have (ini_layer.c check_line()), a line too
+    long for the readers"""
     out, errors, sec = [], [], ""
-    for n, raw in enumerate(text.split("\n"), 1):
+    for n, raw in enumerate(clines(text), 1):
         if any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in raw):
             errors.append((n, "управляющие символы"))
             continue
         if len(raw.encode()) > LAYER_LINE_MAX:
             errors.append((n, "строка длиннее %d байт" % LAYER_LINE_MAX))
             continue
-        line = raw.strip()
+        line = cstrip(raw)
         if not line or line[0] in ";#":
             continue
         if line[0] == "[":
             e = line.find("]")
             after = line[e + 1:] if e > 0 else ""
             # after "]" nothing, or a comment after a blank (ini_layer.c check_line())
-            if e < 0 or (after.strip() and not (after[:1].isspace() and after.strip()[0] in ";#")):
+            if e < 0 or (cstrip(after) and not (after[:1] in CWS and cstrip(after)[0] in ";#")):
                 errors.append((n, "раздел без «]» или текст после «]»"))
                 continue
-            name = line[1:e].strip()
+            name = cstrip(line[1:e])
             if not name or len(name) > 63:
                 errors.append((n, "у раздела нет имени или оно длиннее 63 знаков"))
                 continue
@@ -1774,14 +1860,14 @@ def text_entries(text):
         if not eq:
             errors.append((n, "нет «=»: строка должна быть «ключ = значение», «[раздел]» или комментарий («;» в начале)"))
             continue
-        if not k.strip():
+        if not cstrip(k):
             errors.append((n, "нет имени ключа перед «=»"))
             continue
-        v = v.strip()
-        m = re.search(r"\s[;#]", v)
+        v = cstrip(v)
+        m = COMMENT_RE.search(v)
         if m:
-            v = v[:m.start()].rstrip()
-        out.append((n, sec, k.strip(), v))
+            v = cstrip(v[:m.start()])
+        out.append((n, sec, cstrip(k), v))
     return out, errors
 
 
@@ -1789,17 +1875,24 @@ def text_layer(kind, text, base):
     """the layer of the recipe's text over the game's ini (base: its entries):
     (layer entries, the text's meaning, errors [(line, why)], warnings
     [(line, what)]); the layer only what differs, a key of the game's not in
-    the text "key =" (dropped), a list other than the game's whole"""
+    the text "key =" (dropped), a list other than the game's whole. Keys as
+    the text spells them; a key of [env] spelled otherwise than the game's:
+    the game's dropped first, then the text's (the merge matches keys in any
+    case and would keep the game's spelling)"""
     ents, errors = text_entries(text)
     warnings = []
     bc = canon(base)
-    base_count, base_empty = {}, set()
+    base_count, base_empty, base_name = {}, set(), {}
     for s, k, v in base:
         key = (s.lower(), k.lower())
         base_count[key] = base_count.get(key, 0) + 1
+        base_name.setdefault(key, (s, k))
         if not v:
             base_empty.add(key)
-    first, names = {}, []
+    sections = {}	# a section's spelling: the game's, else the text's first
+    for s, _ in base_name.values():
+        sections.setdefault(s.lower(), s)
+    first, names, text_name = {}, [], {}
     for n, s, k, v in ents:
         key = (s.lower(), k.lower())
         if not is_list(s, k) and key in first and base_count.get(key, 0) < 2:
@@ -1809,6 +1902,8 @@ def text_layer(kind, text, base):
         if not v and key not in base_empty:
             errors.append((n, "у «%s» нет значения: впишите значение или удалите строку (тогда ключа не будет)" % k))
             continue
+        sections.setdefault(s.lower(), s)
+        text_name[key] = k	# the last spelling: the one the readers take
         if key not in first:
             first[key] = n
             names.append(key)
@@ -1836,21 +1931,27 @@ def text_layer(kind, text, base):
             errors.append((0, "в тексте нет ключа «%s»: без него игра не запустится" % k))
     entries = []
     for key in names:
-        s, k = key
         if want.get(key) == bc.get(key) or key not in want:
             continue
-        kind_, v = want[key]
-        entries += [(s, k, x) for x in v] if kind_ == "l" else [(s, k, v)]
+        sec, k = sections[key[0]], text_name[key]
+        w = want[key]
+        if w[0] == "l":
+            entries += [(sec, k, x) for x in w[1]]
+            continue
+        if spelled(sec) and key in bc and base_name[key][1] != k:
+            entries.append((sec, base_name[key][1], ""))	# the game's spelling out first
+        entries.append((sec, k, w[1]))
     for key in bc:
         if key not in want:
-            entries.append((key[0], key[1], ""))
+            entries.append((sections[key[0]], base_name[key][1], ""))
     errors.sort(key=lambda e: e[0])
     return entries, want, errors, warnings
 
 
-def put_text(r, body):
+def put_text(r, body, version):
     """PUT /api/recipe/FOLDER/text: the result (a dict for the answer) or
-    Refused; errors and warnings with their lines"""
+    Refused; errors and warnings with their lines; version: the layer's the
+    text was read with (version_check())"""
     text = text_decode(body)
     base = r.base_entries()
     entries, want, errors, warnings = text_layer(r.kind, text, base)
@@ -1865,6 +1966,7 @@ def put_text(r, body):
     res = {"unchanged": False, "told": None, "lines": len(entries), "warnings": warnings,
            "comments_dropped": comment_lines(text) != comment_lines(kept)}
     with RECIPE_LOCK:
+        version_check(r, version)
         # the same meaning as what is in effect now: nothing written (a layer
         # bare_app does not take, broken or over a too long line, stays as it is
         # too: the reset or a change of the text replaces it)
@@ -3569,7 +3671,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.json(s)
 
     def refused(self, e):
-        return self.fail(e.status, str(e))
+        return self.fail(e.status, str(e), **getattr(e, "more", {}))
 
     def api_get_recipe(self, segs, q):
         if len(segs) != 2:
@@ -3610,7 +3712,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise Refused(413, "Текст больше %d КБ: это не рецепт." % (TEXT_MAX >> 10))
                 raise
             r = recipe_of(folder)
-            res = put_text(r, body)
+            res = put_text(r, body, self.headers.get(VERSION_HEADER))
         except TextRefused as e:
             return self.fail(400, "Текст не сохранён: " + str(e),
                              errors=[{"line": n, "text": t} for n, t in e.errors],
@@ -3649,8 +3751,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             errors, warnings = layer_check(r.kind, desired)
             if errors:
                 return self.fail(400, "Правки не подходят: " + "; ".join(errors), errors=errors, warnings=warnings)
-            entries = layer_diff(desired, ini_sections(r.base_entries()))
+            base = r.base_entries()
             with RECIPE_LOCK:
+                version_check(r, self.headers.get(VERSION_HEADER))
+                try:
+                    now = ini_parse(r.layer_raw() or "", strict=True)
+                except IniError:
+                    now = []
+                entries = respell(layer_diff(desired, ini_sections(base)), base, now)
                 told = put_layer(r, entries)
         except Refused as e:
             return self.refused(e)
@@ -3665,6 +3773,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Refused(404, "?")
             r = recipe_of(segs[1])
             with RECIPE_LOCK:
+                version_check(r, self.headers.get(VERSION_HEADER))
                 told = put_layer(r, [])
         except Refused as e:
             return self.refused(e)

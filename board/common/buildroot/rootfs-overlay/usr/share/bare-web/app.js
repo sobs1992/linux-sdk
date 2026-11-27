@@ -76,18 +76,25 @@ function say(err) {
 
 // a window of the page over it (not window.confirm): its title, its text
 // (nodes), its buttons [{label, value, cls, focus}]; the value of the button
-// pressed, null for Esc or a click beside it. The focus starts on the button
-// with focus (the safe one: "Отмена").
+// pressed, null for Esc, a click beside it or another page (the address
+// changed: back, forward): no window stays over a page it was not asked on.
+// The focus starts on the button with focus (the safe one: "Отмена").
 function ask(title, body, buttons) {
   return new Promise(resolve => {
     const back = h("div", { class: "modal-back" });
     const was = document.activeElement;
+    let open = true;
+    const gone = () => end(null);
     const end = v => {
+      if (!open) return;
+      open = false;
       back.remove();
       document.removeEventListener("keydown", key, true);
+      window.removeEventListener("hashchange", gone);
       if (was && was.focus) was.focus();
       resolve(v);
     };
+    window.addEventListener("hashchange", gone);
     const btns = buttons.map(b => h("button", { class: b.cls || null, type: "button", onclick: () => end(b.value) }, b.label));
     const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "modal-title" },
       h("h2", { id: "modal-title" }, title), h("div", { class: "modal-body" }, body), h("div", { class: "actions" }, btns));
@@ -112,18 +119,23 @@ function ask(title, body, buttons) {
 const pages = {};
 let timer = null;
 let shownHash = null;
+let carryBanner = null;	// the result of a save made on the way off a page: shown on the next one
 
 // leaving a page that has unsaved edits (a game's recipe): asked first; false: stay
 async function mayLeave() {
   return typeof gameMayLeave === "function" ? gameMayLeave() : true;
 }
 
+function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
+
 async function show() {
-  // leaving the recipe of a game with unsaved edits for another page or game
-  if (shownHash !== null && shownHash.startsWith("#game/") && location.hash !== shownHash &&
-      location.hash.split("/").slice(0, 2).join("/") !== shownHash.split("/").slice(0, 2).join("/")) {
+  // off the recipe of a game (another page, another game: a menu item, a
+  // link, back or forward) with unsaved changes: asked first, the address
+  // the game's meanwhile (no hashchange: replaceState)
+  const prev = shownHash;
+  if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
     const want = location.hash;
-    history.replaceState(null, "", shownHash);	// no hashchange: still here while asked
+    history.replaceState(null, "", prev);
     if (!(await mayLeave())) return;
     history.replaceState(null, "", want);
   }
@@ -140,19 +152,24 @@ async function show() {
       nav.scrollLeft = a.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft -
         (nav.clientWidth - a.offsetWidth) / 2;
   });
-  banner("");
+  const same = p === "game" && prev !== null && gameOf(prev) === gameOf(location.hash);
+  if (!same) {
+    banner(carryBanner ? carryBanner.text : "", carryBanner && carryBanner.bad);
+    carryBanner = null;
+  }
   clearInterval(timer);
   timer = null;
-  stopCheck();
-  pages[p](decodeURIComponent(rest.join("/")));
+  if (!same) stopCheck();
+  pages[p](decodeURIComponent(rest.join("/")), same);
 }
 
 // ---- status -----------------------------------------------------------------
 
 // a card of the status: its name, its value (one line), a line under it, a meter
+// (sub: a line, or lines: each one line, none wraps)
 function card(k, v, meter, sub) {
   return h("div", { class: "card" }, h("div", { class: "k" }, k), h("div", { class: "v", title: v }, v),
-    sub ? h("div", { class: "sub" }, sub) : null,
+    (Array.isArray(sub) ? sub : [sub]).filter(x => x).map(x => h("div", { class: "sub", title: x }, x)),
     meter === undefined ? null : h("div", { class: "meter" }, h("i", { style: "width:" + meter + "%" })));
 }
 
@@ -181,10 +198,12 @@ function soundCard(a) {
 }
 
 async function statusPage() {
+  let failed = false;	// the banner is this page's "no answer": cleared once it answers (no other's)
   const tick = async () => {
     let s;
-    try { s = await api("GET", "/api/status"); } catch (e) { return say(e); }
-    banner("");
+    try { s = await api("GET", "/api/status"); } catch (e) { failed = true; return say(e); }
+    if (failed) banner("");
+    failed = false;
     $("#unit").textContent = s.unit || "";
     const rel = s.release || {};
     const c = s.card || {};
@@ -209,8 +228,10 @@ async function statusPage() {
       soundCard(s.audio),
       card("Карта игр", cardText, cardUsed, cardSub),
       card("Память приставки (/data)", dataText, dataUsed, dataSub),
-      card("Система", rel.BUILT || "?", undefined, ["SDK " + (rel.SDK || "?"), rel.BARE_APP ? "bare_app " + rel.BARE_APP : null,
-        ab.running ? "часть памяти " + ab.running.toUpperCase() : null].filter(x => x).join(" · ")),
+      card("Система", rel.BUILT || "?", undefined, ["SDK " + (rel.SDK || "?"), rel.BARE_APP ? "bare_app " + rel.BARE_APP : null]),
+      // the two copies of the system (the guide's «Обновление системы»: the one that runs and the spare one)
+      card("Работает копия системы", ab.running ? ab.running.toUpperCase() : "—", undefined,
+        ab.running ? "вторая — запасная" : null),
       card("Приставка", s.unit || "ogu"));
     const rec = s.recent || [];
     $("#status-recent").replaceChildren(rec.length ? h("ul", { class: "recent" }, rec.map(g => h("li", null,
@@ -258,16 +279,28 @@ function setupDrops() {
 
 // UPLOAD-KIND-BEGIN (scripts/test-bare-web.py runs this part in node)
 // Where a file put into the install page's one field goes: {place: "install"
-// | "redist"}, {refuse: why, link}, or {ask: why, choices} (the page asks).
-// name: the file's; batch: the names dropped with it; needs: the files the
-// games in the install folder lack (game-install scan's "need": a name, "*"
-// any text), they go to redist.
+// | "redist"}, {refuse: why, link}, or {ask: why, choices} (the page asks:
+// never a guess). name: the file's; batch: the names dropped with it; needs:
+// the files the games in the install folder lack (game-install scan's "need":
+// a name, "*" any text); there: the names in the install folder now.
+//   kind of file                       | with it (batch or install folder) | goes
+//   .upd / saves-*.zip / recipe-*.zip  | -                                 | refused, where it belongs said
+//   a name of "Не хватает файлов"       | -                                 | redist
+//   directx*redist*.exe                | -                                 | redist (game-install opens it there)
+//   setup_*.exe (GOG's installers)     | -                                 | install
+//   NAME.exe                           | NAME-N.bin                        | install
+//   NAME.exe                           | none of its .bin                  | asked: install / redist
+//   NAME-N.bin                         | NAME.exe                          | install
+//   .bin                               | no .exe it is part of             | asked: install / redist
+//   .dll .cab .ttf .ttc .otf .fon .ax .ocx | -                             | redist (install takes .exe and folders only)
+//   an archive, anything else          | -                                 | asked: redist / not uploaded
 const REDIST_EXT = /\.(dll|cab|ttf|ttc|otf|fon|ax|ocx)$/i;
 function globRe(p) {
   return new RegExp("^" + p.toLowerCase().replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*/g, ".*") + "$");
 }
-function uploadKind(name, batch, needs) {
+function uploadKind(name, batch, needs, there) {
   const low = name.toLowerCase();
+  const near = (batch || []).concat(there || []).map(b => b.toLowerCase());
   if (/\.upd$/.test(low))
     return { refuse: "Это файл обновления системы: его загружают на странице «Обновление системы».", link: "#update" };
   if (/^saves-.+\.zip$/.test(low))
@@ -277,11 +310,17 @@ function uploadKind(name, batch, needs) {
       "scripts/recipe-import.py на компьютере в каталоге SDK." };
   if ((needs || []).some(n => globRe(n.split("/").pop()).test(low))) return { place: "redist" };
   if (/directx.*redist.*\.exe$/.test(low)) return { place: "redist" };
-  if (/\.bin$/.test(low)) return { place: "install" };
+  const which = "Это установщик игры (в install) или файл, который просит рецепт игры (в redist)?";
+  if (/\.bin$/.test(low)) {
+    const m = /^(.*)-\d+\.bin$/.exec(low);
+    if (m && near.includes(m[1] + ".exe")) return { place: "install" };
+    return { ask: "Рядом нет установщика (.exe), частью которого был бы этот файл. " + which,
+      choices: ["install", "redist"] };
+  }
   if (/\.exe$/.test(low)) {
     const stem = low.slice(0, -4);
-    const parts = (batch || []).some(b => b.toLowerCase().startsWith(stem + "-") && /-\d+\.bin$/i.test(b));
-    if (/^setup_/.test(low) || parts) return { place: "install" };
+    if (/^setup_/.test(low) || near.some(b => b.startsWith(stem + "-") && /-\d+\.bin$/.test(b)))
+      return { place: "install" };
     return { ask: "Это установщик игры или программа-установщик для Windows (например, библиотек)? " +
       "Установщики игр кладутся в install, остальное — в redist.", choices: ["install", "redist"] };
   }
@@ -295,7 +334,7 @@ function uploadKind(name, batch, needs) {
 // UPLOAD-KIND-END
 
 // the files the games in the install folder lack (the last scan's "need")
-let installNeeds = [];
+let installNeeds = [], installThere = [];
 const PLACE_WORDS = { install: "Установщик игры (в install)", redist: "Файл для игр (в redist)" };
 
 function addFiles(place, list) {
@@ -319,7 +358,7 @@ function addFiles(place, list) {
       continue;
     }
     if (place !== "auto") { add(f, place); continue; }
-    const k = uploadKind(f.name, batch, installNeeds);
+    const k = uploadKind(f.name, batch, installNeeds, installThere);
     if (k.place) { add(f, k.place); continue; }
     if (k.refuse) {
       box.append(h("div", { class: "up bad" }, h("div", { class: "name" }, h("span", null, f.name),
@@ -506,7 +545,9 @@ async function scanInstall() {
       for (const e of r.entries) list.append(entryBox(e));
       if (running && !running.ended) $$("#install-list button").forEach(b => { b.disabled = true; });
       $("#redist-list").textContent = r.redist && r.redist.length ? "В папке redist: " + r.redist.join(", ") : "";
-      const parts = (await api("GET", "/api/files/install")).files.filter(f => f.part);
+      const inInstall = (await api("GET", "/api/files/install")).files;
+      installThere = inInstall.filter(f => !f.part).map(f => f.name);
+      const parts = inInstall.filter(f => f.part);
       $("#install-parts").replaceChildren(...parts.map(f => {
         const b = h("button", { class: "danger" }, "Удалить недогруженный файл");
         b.onclick = async () => {
@@ -713,10 +754,11 @@ async function workshopPage() {
       return h("tr", { class: "link", onclick: go },
         h("td", null, h("a", { href: "#game/" + encodeURIComponent(g.id) }, g.name),
           h("div", { class: "small" }, g.folder ? "/games/" + g.folder : "")),
-        h("td", null, RECIPE_KIND[g.kind] || g.kind), h("td", null, edits), h("td", null, when(g.last)),
+        h("td", { "data-label": "Рецепт" }, RECIPE_KIND[g.kind] || g.kind), h("td", { "data-label": "Правки" }, edits),
+        h("td", { "data-label": "Последний запуск" }, when(g.last)),
         h("td", null, g.running ? h("span", { class: "tag new" }, "идёт сейчас") : ""));
     });
-    list.replaceChildren(shown.length ? h("table", null, h("tr", null, h("th", null, "Игра"), h("th", null, "Рецепт"),
+    list.replaceChildren(shown.length ? h("table", { class: "resp" }, h("tr", null, h("th", null, "Игра"), h("th", null, "Рецепт"),
       h("th", null, "Правки"), h("th", null, "Последний запуск"), h("th", null, "")), rows) :
       h("p", { class: "small" }, games.length ? "Ничего не нашлось." : "Игр нет."));
   };
@@ -756,7 +798,7 @@ function setEdit(sec, key, v) {
   if (v === undefined) {
     if (W.edits[sec]) { delete W.edits[sec][key]; if (!Object.keys(W.edits[sec]).length) delete W.edits[sec]; }
   } else (W.edits[sec] = W.edits[sec] || {})[key] = v;
-  dirty(true);
+  note();
   renderEdits();
 }
 function savedVal(sec, key) { const s = (W.r.layer || {})[sec]; return s ? s[key] : undefined; }
@@ -973,7 +1015,7 @@ function hintBox() {
   const fill = () => {
     box.replaceChildren(h("h3", null, "Подсказка при старте"),
       h("p", { class: "small" }, "Собирается из подписей сама, пока вы её не правили. «\\n» — новая строка."),
-      h("table", null, ["hint.ru", "hint"].map(k => {
+      h("table", { class: "resp form" }, ["hint.ru", "hint"].map(k => {
         const ed = editor("", k, { onchange: () => { W.hintTouched = true; } });
         return h("tr", null, h("td", { class: "key" }, h("code", null, k)), h("td", null, ed));
       })),
@@ -1002,9 +1044,9 @@ function controlsTab() {
       editor(sec, c.key, { onchange: () => W.regenHint && W.regenHint(false, sec === "labels.ru") });
     return h("tr", null,
       h("td", { class: "key" }, h("b", null, c.ru), c.note ? h("div", { class: "small" }, c.note) : null),
-      h("td", null, editor("keys", c.key, { onchange: () => { if (c.kind === "stick") renderTab(); } })),
-      h("td", null, label("labels.ru")), h("td", null, label("labels")),
-      h("td", { class: "small" }, playerOf(c.key)));
+      h("td", { "data-label": "Действие" }, editor("keys", c.key, { onchange: () => { if (c.kind === "stick") renderTab(); } })),
+      h("td", { "data-label": "Подпись (рус.)" }, label("labels.ru")), h("td", { "data-label": "Подпись (англ.)" }, label("labels")),
+      playerOf(c.key) ? h("td", { class: "small", "data-label": "У игрока" }, playerOf(c.key)) : h("td", { class: "small empty" }));
   });
   const pc = W.r.player_controls || {};
   return [
@@ -1012,7 +1054,7 @@ function controlsTab() {
       "wheelup…), кнопка геймпада (pad_a…), magnify (лупа) или none. Подписи показываются на экране «Управление» " +
       "приставки (X на плитке игры). Пустое поле — правки нет: действует то, что написано в нём серым " +
       "(значение рецепта или, если в рецепте ключа нет, умолчание). Весь рецепт текстом — на вкладке «Файл»."),
-    h("table", { class: "ctl" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
+    h("table", { class: "ctl resp form" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
       h("th", null, "Подпись (рус.)"), h("th", null, "Подпись (англ.)"), h("th", null, "У игрока")), rows),
     pc.value ? h("p", { class: "small" }, "Своя перестановка кнопок игрока на приставке: ", h("code", null, pc.value),
       ". Её можно перенести в рецепт кнопкой внизу.") : null,
@@ -1023,7 +1065,7 @@ const SCREEN_KEYS = [["", "mode"], ["", "modes"], ["", "rows"], ["", "scale"], [
   ["keys", "cursor_speed"], ["", "fps_limit"], ["", "gamma"]];
 
 function screenTab() {
-  return [h("table", null, SCREEN_KEYS.map(([s, k]) => fieldRow(s, k)))];
+  return [h("table", { class: "resp form" }, SCREEN_KEYS.map(([s, k]) => fieldRow(s, k)))];
 }
 
 function envPresets() {
@@ -1084,7 +1126,7 @@ function fineTab() {
       if (!rows.length) continue;
       const title = b === OTHER ? "Прочее (ключей нет в схеме)" : b ? "[" + b + "]" : "Основные ключи (без раздела)";
       const d = h("details", null, h("summary", null, title, h("span", { class: "small" }, "  " + rows.length)),
-        h("table", null, rows.map(({ sec, key }) => fieldRow(sec, key))));
+        h("table", { class: "resp form" }, rows.map(({ sec, key }) => fieldRow(sec, key))));
       d.open = q ? true : W.fineOpen[b] !== undefined ? W.fineOpen[b] : keys.some(({ sec, key }) => set(sec, key));
       d.ontoggle = () => { if (!q) W.fineOpen[b] = d.open; };
       out.push(d);
@@ -1259,7 +1301,7 @@ function checkTab() {
         card("CPU игры", run && s.cpu_pct !== null ? s.cpu_pct + " % одного ядра" : "—"),
         card("GPU", run && s.gpu_pct !== null ? s.gpu_pct + " %" + (s.gpu_mhz ? ", " + s.gpu_mhz + " МГц" : "") : "—"),
         card("Память игры", run && s.mem_mb !== null ? s.mem_mb + " МБ" : "—"),
-        card("Поток", sm.running ? "зрителей " + sm.viewers + ", " + sm.kbps + " кбит/с" : "не идёт"));
+        card("Поток", sm.running ? "зрители: " + sm.viewers + ", " + sm.kbps + " кбит/с" : "не идёт"));
       // a game runs, the stream too, and its sound is not in it (an older
       // bare_app says nothing of it: no line)
       soundWhy = run && sm.running && sm.sound === false ? SOUND_LATE : null;
@@ -1337,7 +1379,7 @@ function exportTab() {
   const note = h("span", { class: "small" });
   const b = h("button", null, "Скачать рецепт (zip)");
   b.onclick = async () => {
-    if (isDirty && !confirm("На странице есть несохранённые правки: в рецепт попадёт только сохранённое. Продолжить?")) return;
+    if (unsaved() && !confirm("На странице есть несохранённые правки: в рецепт попадёт только сохранённое. Продолжить?")) return;
     b.disabled = true;
     note.textContent = "Собираю…";
     try {
@@ -1377,8 +1419,84 @@ function exportTab() {
 // W.text: the text in the editor (null: as saved, W.r.text); W.textErrors: the
 // lines the server refused [{line, text}]
 
-function formsDirty() { return !sameVal(W.edits, clone(W.r.layer)); }
-function textDirty() { return W.text !== null && W.text !== undefined && W.text !== W.r.text; }
+// What is not saved on the page of a recipe, two marks that are never both on
+// (the text is read-only while the forms have changes): the forms changed
+// (W.edits other than the saved layer), the text changed (W.text other than the
+// saved text). Any way off the page (a menu item, «← Мастерская», back and
+// forward, closing the tab) with either of them asks first; going from the
+// File tab to another with the text changed too. Every save names the layer's
+// version the page read (W.r.layer_version): the device's layer changed
+// meanwhile, nothing is written and the page asks what to do.
+function formsDirty() { return !!W.r && !sameVal(W.edits, clone(W.r.layer)); }
+function textDirty() { return !!W.r && W.text !== null && W.text !== undefined && W.text !== W.r.text; }
+function unsaved() { return !!(W.r && W.r.editable && (formsDirty() || textDirty())); }
+
+// the line beside the buttons, «Отменить изменения»
+function note() {
+  const n = $("#game-note");
+  if (n) n.textContent = textDirty() ? "Текст изменён и не сохранён." : formsDirty() ? "Есть несохранённые правки." : "";
+  const rv = $("#game-revert");
+  if (rv) rv.disabled = !textDirty();
+}
+
+// 1 строка, 2 строки, 5 строк
+function plural(n, one, few, many) {
+  const t = n % 10, hh = n % 100;
+  return n + " " + (t === 1 && hh !== 11 ? one : t >= 2 && t <= 4 && (hh < 12 || hh > 14) ? few : many);
+}
+
+function savedWords(j) {
+  return "Сохранено: " + (j.lines ? plural(j.lines, "строка", "строки", "строк") + " правок" :
+    "правок нет, рецепт игры как есть") + (j.reloaded ? "" : " (bare_app не запущен: применится при его запуске)") +
+    ". Действует со следующего запуска игры.";
+}
+
+// a change of the layer: the request with the version read; {status, j}
+async function layerRequest(method, what, body, ctype, version) {
+  const headers = Object.assign({ "X-Layer-Version": version || W.r.layer_version || "" }, FROM_PAGE);
+  if (ctype) headers["Content-Type"] = ctype;
+  let r, j = null;
+  try {
+    r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/" + what, { method, headers, body });
+  } catch (e) { throw new Error("Приставка не отвечает. Проверьте кабель USB или Wi-Fi."); }
+  if (r.status === 401) location.reload();
+  try { j = await r.json(); } catch (e) { /* not JSON */ }
+  return { status: r.status, j: j || { error: "Ошибка " + r.status } };
+}
+
+// the device's layer changed after the page read it (409): its edits shown,
+// then: save over it (again, with the version of now), read it again (this
+// page's changes dropped: said so), or back to the page (nothing lost).
+// "over": the request again; true: saved
+async function conflict(j, what, again) {
+  const v = await ask("Рецепт на приставке изменился", [
+    h("p", null, "После того как эта страница прочитала рецепт, правки на приставке поменялись (другая вкладка, " +
+      "другой компьютер или сама приставка). Ничего не записано, ваши изменения пока на странице."),
+    h("p", { class: "small" }, "Правки на приставке сейчас:"),
+    h("pre", { class: "modal-pre" }, j.layer_text ? j.layer_text.split("\n").filter(l => l && !l.startsWith(";")).join("\n") ||
+      "(правок нет)" : "(правок нет)"),
+    h("p", { class: "small" }, "«" + what + " поверх» заменит их вашими; «Перечитать» покажет то, что на приставке, " +
+      "а ваши несохранённые изменения пропадут.")],
+  [{ label: what + " поверх", value: "over" }, { label: "Перечитать", value: "reload", cls: "danger" },
+    { label: "Отмена", value: null, cls: "secondary", focus: true }]);
+  if (v === "over") return again(j.layer_version);
+  if (v === "reload") { await loadGame(W.folder); banner("Рецепт прочитан заново: ваши несохранённые изменения отброшены."); }
+  return false;
+}
+
+// a saved recipe (the server's answer): the page made of it anew
+function applied(j, words) {
+  W.r = j;
+  W.edits = clone(j.layer);
+  W.hintTouched = editVal("", "hint") !== undefined;
+  W.text = null;
+  W.textErrors = [];
+  gameHead();
+  renderTab();
+  note();
+  banner(words);
+}
+
 
 // the n-th line (from 1) of the editor selected and in sight
 function goLine(ta, n) {
@@ -1412,7 +1530,7 @@ function fileTab() {
   ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
   ta.addEventListener("input", () => {
     W.text = ta.value;
-    dirty(textDirty());
+    note();
     numbers();
   });
   // a Tab in the editor is a tab (the readers take it as a blank), not the next field
@@ -1433,10 +1551,9 @@ function fileTab() {
     "В формах (Управление, Экран, Дополнительно) есть несохранённые правки. Сохраните или отмените их, " +
     "чтобы править текст: иначе одно затрёт другое.",
     h("div", { class: "actions" },
-      h("button", { type: "button", onclick: () => saveGame() }, "Сохранить правки форм"),
-      h("button", { type: "button", class: "secondary", onclick: () => {
-        W.edits = clone(W.r.layer); W.hintTouched = editVal("", "hint") !== undefined; dirty(false); renderTab();
-      } }, "Отменить правки форм"))) : null;
+      h("button", { type: "button", onclick: () => saveForms() }, "Сохранить правки форм"),
+      h("button", { type: "button", class: "secondary", onclick: () => { dropForms(); renderTab(); } },
+        "Отменить правки форм"))) : null;
   W.textArea = ta;
   return [
     h("p", { class: "hint" }, "Весь рецепт игры (" + (W.r.ini || "ini") + ") текстом: «ключ = значение», разделы " +
@@ -1448,54 +1565,81 @@ function fileTab() {
     h("div", { class: "code-box" }, gutter, ta), warns];
 }
 
-// the text saved: the server makes the layer of it
-async function saveText() {
+// the forms' edits saved (all of them, also those of the tabs not shown); true: saved
+async function saveForms(version) {
+  const bad = [];
+  for (const [sec, keys] of Object.entries(W.edits))
+    for (const [key, v] of Object.entries(keys))
+      for (const x of Array.isArray(v) ? v : [v]) {
+        const p = problem(sec, key, String(x));
+        if (p) bad.push((sec ? "[" + sec + "] " : "") + key + ": " + p);
+      }
+  if (bad.length) { say(new Error("Исправьте поля с ошибками: " + bad.join("; "))); return false; }
+  let res;
+  try {
+    res = await layerRequest("PUT", "layer", JSON.stringify({ sections: W.edits }), "application/json", version);
+  } catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", saveForms);
+  if (res.status !== 200) { say(new Error(j.error)); return false; }
+  applied(j, savedWords(j) + ((j.warnings || []).length ? " Замечания: " + j.warnings.join("; ") : ""));
+  return true;
+}
+
+// the text saved: the server makes the layer of it; true: saved
+async function saveText(version) {
   if (formsDirty()) { banner("Сначала сохраните или отмените правки форм.", true); return false; }
   const text = W.text !== null && W.text !== undefined ? W.text : W.r.text;
-  let r, j = null;
-  try {
-    r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/text", { method: "PUT",
-      headers: Object.assign({ "Content-Type": "text/plain; charset=utf-8" }, FROM_PAGE), body: text });
-  } catch (e) { say(new Error("Приставка не отвечает. Проверьте кабель USB или Wi-Fi.")); return false; }
-  if (r.status === 401) location.reload();
-  try { j = await r.json(); } catch (e) { /* not JSON */ }
-  if (!r.ok) {
-    W.textErrors = (j && j.errors) || [];
-    W.textWarnings = (j && j.warnings) || [];
-    banner((j && j.error) || "Ошибка " + r.status, true);
+  let res;
+  try { res = await layerRequest("PUT", "text", text, "text/plain; charset=utf-8", version); }
+  catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", saveText);
+  if (res.status !== 200) {
+    W.textErrors = j.errors || [];
+    W.textWarnings = j.warnings || [];
     renderTab();
+    banner(j.error, true);
     const first = W.textErrors.find(e => e.line);
     if (first && W.textArea) goLine(W.textArea, first.line);
     return false;
   }
-  W.textErrors = [];
   W.textWarnings = j.warnings || [];
   const kept = j.comments_dropped ? " Комментарии и порядок строк не сохраняются: текст снова собран из рецепта игры." : "";
-  banner((j.unchanged ? "Изменений нет: правки рецепта остались как были." :
-    "Сохранено: " + (j.lines ? j.lines + " строк правок" : "правок нет, рецепт игры как есть") +
-    (j.reloaded ? "" : " (bare_app не запущен: применится при его запуске)") +
-    ". Действует со следующего запуска игры.") + kept);
-  W.r = j;
-  W.edits = clone(j.layer);
-  W.text = null;
-  dirty(false);
-  gameHead();
-  renderTab();
+  applied(j, (j.unchanged ? "Изменений нет: правки рецепта остались как были." : savedWords(j)) + kept);
   return true;
 }
 
-// the text as saved again (its edits dropped)
-function revertText() {
+// what is changed saved: the forms' or the text (the bar's button, the window of leaving)
+function saveChanged() {
+  if (formsDirty()) return saveForms();
+  if (W.tab === "file" || textDirty()) return saveText();
+  return saveForms();
+}
+
+function dropForms() {
+  W.edits = clone(W.r.layer);
+  W.hintTouched = editVal("", "hint") !== undefined;
+  note();
+}
+
+function dropText() {
   W.text = null;
   W.textErrors = [];
   W.textWarnings = [];
-  dirty(false);
+  note();
+}
+
+// «Отменить изменения»: the text as saved again
+function revertText() {
+  dropText();
   banner("");
   renderTab();
 }
 
-// leaving the File tab (another tab, a key of "Мои правки") with the text
-// changed: saved, dropped, or staying; false: stay
+// going from the File tab (to another tab, to a key of "Мои правки") with the
+// text changed: saved, dropped, or staying; false: stay. The forms' changes
+// stay on the page from tab to tab (one set of edits).
 async function leaveTab() {
   if (W.tab !== "file" || !textDirty()) return true;
   const v = await ask("Текст рецепта не сохранён", [h("p", null, "Вы изменили текст на вкладке «Файл» и не " +
@@ -1503,19 +1647,26 @@ async function leaveTab() {
   [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
     { label: "Остаться", value: null, cls: "secondary", focus: true }]);
   if (v === "save") return saveText();
-  if (v === "drop") { W.text = null; W.textErrors = []; dirty(false); return true; }
+  if (v === "drop") { dropText(); return true; }
   return false;
 }
 
-// leaving the game's page with unsaved edits (the forms' or the text): asked
+// leaving the page of the recipe (another page or game) with anything unsaved:
+// saved (its banner kept on the next page), dropped, or staying; false: stay
 async function gameMayLeave() {
-  if (!W.r || !$("#page-game") || $("#page-game").hidden) return true;
-  if (W.tab === "file") return leaveTab();
-  if (!isDirty) return true;
-  const v = await ask("Правки рецепта не сохранены", [h("p", null, "На странице " + W.r.name + " есть несохранённые " +
-    "правки. Уйти без сохранения?")],
-  [{ label: "Уйти без сохранения", value: "drop", cls: "danger" }, { label: "Остаться", value: null, cls: "secondary", focus: true }]);
-  if (v === "drop") { W.edits = clone(W.r.layer); dirty(false); return true; }
+  if (!unsaved()) return true;
+  const text = textDirty();
+  const v = await ask(text ? "Текст рецепта не сохранён" : "Правки рецепта не сохранены", [h("p", null,
+    (text ? "Вы изменили текст рецепта " : "В формах рецепта ") + W.r.name + (text ? " и не сохранили его." :
+      " есть несохранённые правки.") + " Сохранить перед уходом?")],
+  [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
+    { label: "Остаться", value: null, cls: "secondary", focus: true }]);
+  if (v === "save") {
+    if (!(await saveChanged())) return false;
+    carryBanner = { text: $("#banner").textContent, bad: false };
+    return true;
+  }
+  if (v === "drop") { dropForms(); dropText(); return true; }
   return false;
 }
 
@@ -1537,15 +1688,14 @@ function renderTab() {
   $("#game-revert").hidden = t !== "file";
   $("#game-save").textContent = t === "file" ? "Сохранить текст" : "Сохранить";
   $("#game-save").disabled = t === "file" && formsDirty();
+  note();
 }
 
-let isDirty = false;
-function dirty(v) {
-  isDirty = v;
-  const n = $("#game-note");
-  if (n) n.textContent = v ? (W.tab === "file" ? "Текст изменён и не сохранён." : "Есть несохранённые правки.") : "";
-  const rv = $("#game-revert");
-  if (rv) rv.disabled = !(W.tab === "file" && v);
+// a tab of the recipe chosen (its button, #game/F/TAB)
+async function chooseTab(t) {
+  if (t === W.tab || !(await leaveTab())) return;
+  W.tab = t;
+  renderTab();
 }
 
 function gameHead() {
@@ -1565,12 +1715,7 @@ function gameHead() {
   $("#game-tabs").replaceChildren(...tabs.map(t => {
     const b = h("button", { class: "tab" }, TABS[t]);
     b.dataset.tab = t;
-    b.onclick = async () => {
-      if (t === W.tab || !(await leaveTab())) return;
-      W.tab = t;
-      dirty(t === "file" ? textDirty() : formsDirty());
-      renderTab();
-    };
+    b.onclick = () => chooseTab(t);
     return b;
   }));
   // only buttons move into [keys] (not an axis, a stick's sensitivity, the gyro)
@@ -1582,6 +1727,7 @@ function gameHead() {
 async function loadGame(folder) {
   stopCheck();
   W.folder = folder;
+  W.r = null;
   $("#game-edits").hidden = true;
   $("#game-body").replaceChildren(h("p", { class: "small" }, "Загружаю…"));
   try {
@@ -1596,46 +1742,25 @@ async function loadGame(folder) {
   W.hintTouched = editVal("", "hint") !== undefined;
   W.fineQuery = ""; W.fineOnly = false; W.fineOpen = {};
   W.text = null; W.textErrors = []; W.textWarnings = [];
-  dirty(false);
   gameHead();
   renderTab();
 }
 
-async function saveGame() {
-  if (W.tab === "file") return saveText();
-  // every edit, also those of the tabs not shown
-  const bad = [];
-  for (const [sec, keys] of Object.entries(W.edits))
-    for (const [key, v] of Object.entries(keys))
-      for (const x of Array.isArray(v) ? v : [v]) {
-        const p = problem(sec, key, String(x));
-        if (p) bad.push((sec ? "[" + sec + "] " : "") + key + ": " + p);
-      }
-  if (bad.length) return say(new Error("Исправьте поля с ошибками: " + bad.join("; ")));
-  try {
-    const r = await api("PUT", "/api/recipe/" + encodeURIComponent(W.folder) + "/layer", { sections: W.edits });
-    banner("Сохранено: " + (r.lines ? r.lines + " строк правок" : "правок нет, рецепт как есть") +
-      (r.reloaded ? "" : " (bare_app не запущен: применится при его запуске)") +
-      ((r.warnings || []).length ? ". Замечания: " + r.warnings.join("; ") : "") + ". Действует со следующего запуска игры.");
-    W.r = r;
-    W.edits = clone(r.layer);
-    dirty(false);
-    gameHead();
-    renderTab();
-  } catch (e) { say(e); }
+// the bar's «Сохранить» / «Сохранить текст»: what its tab shows
+function saveGame() {
+  return W.tab === "file" ? saveText() : saveForms();
 }
 
-async function resetGame() {
-  if (!confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return;
-  try {
-    W.r = await api("DELETE", "/api/recipe/" + encodeURIComponent(W.folder) + "/layer");
-    W.edits = {};
-    W.text = null; W.textErrors = []; W.textWarnings = [];
-    dirty(false);
-    banner("Правки сброшены.");
-    gameHead();
-    renderTab();
-  } catch (e) { say(e); }
+async function resetGame(version) {
+  if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return false;
+  let res;
+  try { res = await layerRequest("DELETE", "layer", undefined, null, version); } catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сбросить", resetGame);
+  if (res.status !== 200) { say(new Error(j.error)); return false; }
+  W.textWarnings = [];
+  applied(j, "Правки сброшены.");
+  return true;
 }
 
 async function adoptGame() {
@@ -1645,21 +1770,20 @@ async function adoptGame() {
     "(инверсия осей и чувствительность стиков останутся у игрока). Несохранённые правки на странице пропадут.")) return;
   try {
     const r = await api("POST", "/api/recipe/" + encodeURIComponent(W.folder) + "/adopt-controls");
-    banner("Перенесено: " + r.moved.map(p => p.from + "→" + p.to).join(", ") +
+    applied(r, "Перенесено: " + r.moved.map(p => p.from + "→" + p.to).join(", ") +
       (r.kept.length ? "; осталось у игрока: " + r.kept.map(p => p.from + "=" + p.to).join(", ") : ""));
-    W.r = r;
-    W.edits = clone(r.layer);
-    W.text = null;
-    dirty(false);
-    gameHead();
-    renderTab();
   } catch (e) { say(e); }
 }
 
-// #game/FOLDER[/TAB]
-function gamePage(arg) {
+// #game/FOLDER[/TAB]: the same game shown already (only its tab in the address
+// changed): that tab, nothing read again (its unsaved changes stay)
+function gamePage(arg, same) {
   const [folder, tab] = arg.split("/");
   if (!folder) { location.hash = "#games"; return; }
+  if (same && W.r && W.folder === folder) {
+    if (TABS[tab]) chooseTab(tab);
+    return;
+  }
   if (TABS[tab]) W.tab = tab;
   loadGame(folder);
 }
@@ -1788,19 +1912,19 @@ async function reportsPage() {
     list.replaceChildren(h("p", { class: "small" }, "Отчётов пока нет."));
     return;
   }
-  list.replaceChildren(h("table", null, h("tr", null, h("th", null, "Отчёт"), h("th", null, "Где"),
+  list.replaceChildren(h("table", { class: "resp" }, h("tr", null, h("th", null, "Отчёт"), h("th", null, "Где"),
     h("th", null, "Размер"), h("th", null, "")),
   r.reports.map(x => {
     const url = "/api/reports/" + x.where + "/" + encodeURIComponent(x.name);
-    const del = h("button", { class: "danger" }, "удалить");
+    const del = h("button", { class: "danger" }, "Удалить отчёт");
     del.onclick = async () => {
       if (!confirm("Удалить отчёт " + x.name + "?")) return;
       try { await api("DELETE", url); reportsPage(); } catch (e) { say(e); }
     };
-    return h("tr", null, h("td", null, x.name, h("div", { class: "small" }, when(x.time))),
-      h("td", null, x.where === "card" ? "карта игр, reports" : "память приставки"),
-      h("td", null, mb(x.size)),
-      h("td", null, h("a", { class: "button secondary", href: url, target: "_blank" }, "открыть"),
+    return h("tr", null, h("td", null, h("span", { class: "file" }, x.name), h("div", { class: "small" }, when(x.time))),
+      h("td", { "data-label": "Где" }, x.where === "card" ? "карта игр, reports" : "память приставки"),
+      h("td", { "data-label": "Размер" }, mb(x.size)),
+      h("td", { class: "acts" }, h("a", { class: "button secondary", href: url, target: "_blank" }, "открыть"),
         h("a", { class: "button secondary", href: url + "?download=1" }, "скачать"), del));
   })));
 }
@@ -1888,8 +2012,8 @@ pages.update = () => {
 
 $("#install-rescan").onclick = () => scanInstall();
 $("#log-close").onclick = () => closeLog();
-$("#game-save").onclick = saveGame;
-$("#game-reset").onclick = resetGame;
+$("#game-save").onclick = () => saveGame();
+$("#game-reset").onclick = () => resetGame();
 $("#game-revert").onclick = revertText;
 $("#game-adopt").onclick = adoptGame;
 $("#saves-all").onclick = () => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
@@ -1899,6 +2023,6 @@ setupDrops();
 setupUpdate();
 window.addEventListener("hashchange", show);
 window.addEventListener("beforeunload", e => {
-  if (uploading || isDirty) { e.preventDefault(); e.returnValue = ""; }
+  if (uploading || unsaved()) { e.preventDefault(); e.returnValue = ""; }
 });
 show();

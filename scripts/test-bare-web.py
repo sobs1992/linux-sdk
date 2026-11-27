@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -207,8 +208,22 @@ threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 
 def req(method, path, body=None, headers=None, timeout=30, page=True):
     """a request as the page sends it (page: with X-Requested-With)"""
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
     h = dict(headers or {})
+    # a change of a recipe's layer names the version it was read with, as the
+    # page does (the one of now; a test of the version gives its own)
+    m = re.match(r"^/api/recipe/([^/]+)/(layer|text)$", path)
+    if m and method in ("PUT", "DELETE") and "X-Layer-Version" not in h:
+        cv = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
+        cv.request("GET", "/api/recipe/" + m.group(1))
+        rv = cv.getresponse()
+        try:
+            v = json.loads(rv.read()).get("layer_version")
+        except ValueError:
+            v = None
+        cv.close()
+        if v:
+            h["X-Layer-Version"] = v
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
     if page:
         h.setdefault("X-Requested-With", "bare-web")
     if isinstance(body, (dict, list)):
@@ -2297,16 +2312,17 @@ def ini_tool():
 
 
 def tool_entries(out):
-    return [tuple((l.split("\t", 2) + ["", ""])[:3]) for l in out.splitlines()]
+    return [tuple((l.split("\t", 2) + ["", ""])[:3]) for l in out.split("\n") if l]	# C's lines, not splitlines()
 
 
 def meaning(entries):
-    """what the readers take of ini entries (not the server's code): a key's
+    """what the game gets of ini entries (not the server's code): a key's
     last value, a list's (reg, modes, saves, needs at the top) values that are
-    not empty in order; sections and keys in any case"""
+    not empty in order; sections and keys in any case, but the keys of [env]
+    as spelled (native.c makes the variable's name of them)"""
     out = {}
     for s, k, v in entries:
-        key = (s.lower(), k.lower())
+        key = (s.lower(), k if s.lower() == "env" else k.lower())
         if not s and k.lower() in ("reg", "modes", "saves", "needs"):
             if v:
                 out[key] = out.get(key, ()) + (v,)
@@ -2509,8 +2525,8 @@ class TextTest(unittest.TestCase):
         else:
             self.assertIsNone(r["layer"])
         eff = {}
-        for (s_, k), v in want.items():
-            eff.setdefault(s_, {})[k] = list(v) if isinstance(v, tuple) else v
+        for (s_, k), v in want.items():	# the server's sections: keys in lower case
+            eff.setdefault(s_, {})[k.lower()] = list(v) if isinstance(v, tuple) else v
         shown = {}
         for s_, keys in r["effective"].items():
             for k, v in keys.items():
@@ -2770,6 +2786,8 @@ class TextTest(unittest.TestCase):
                     if scalars:	# a key of the recipe dropped
                         changed = lines_drop(changed, scalars[-1][0].lower(), scalars[-1][1].lower())
                     changed = lines_add(changed, "", "x_test = 1")
+                    if ini == "game.ini":	# a variable of [env]: its name as spelled
+                        changed = lines_add(changed, "env", "X_Test_Var = 1")
                     for key in ("reg", "modes", "saves", "needs"):
                         if len(list_lines(changed, key)) >= 2:
                             changed = lines_swap(changed, key, 0, 1)
@@ -2783,6 +2801,158 @@ class TextTest(unittest.TestCase):
             for i in range(len(files)):
                 shutil.rmtree(os.path.join(GAMES, "rt%02d" % i), ignore_errors=True)
             self.state()
+
+
+    # ---- review 1: the version of the layer, [env]'s spelling, the C readers' blanks
+
+    def version(self, folder="txt"):
+        return jreq("GET", "/api/recipe/" + folder)[1]["layer_version"]
+
+    def put_v(self, what, folder, body, v):
+        """a change of the layer from a page that read version v: "text" (the
+        whole text), "forms" (sections), "reset" (DELETE)"""
+        h = {"X-Layer-Version": v}
+        if what == "text":
+            h["Content-Type"] = "text/plain; charset=utf-8"
+            s, _, d = req("PUT", "/api/recipe/%s/text" % folder, body.encode(), h)
+        elif what == "forms":
+            h["Content-Type"] = "application/json"
+            s, _, d = req("PUT", "/api/recipe/%s/layer" % folder, json.dumps({"sections": body}).encode(), h)
+        else:
+            s, _, d = req("DELETE", "/api/recipe/%s/layer" % folder, None, h)
+        return s, json.loads(d)
+
+    def test_version_conflicts(self):
+        """no save drops a change saved after the page read the recipe: the
+        layer's version read is named; another one now is 409, nothing written;
+        the same request again with the version of now goes through"""
+        cases = [
+            # (the page's save, what another page saved meanwhile)
+            ("text", "forms"), ("forms", "text"), ("forms", "forms"), ("text", "text"), ("reset", "forms"),
+            ("text", "reset"),
+        ]
+        for mine, theirs in cases:
+            with self.subTest(mine=mine, theirs=theirs):
+                self.setUp()
+                if theirs == "reset":	# a layer there to reset
+                    self.assertEqual(jreq("PUT", "/api/recipe/txt/layer", {"sections": {"": {"gamma": "1.2"}}})[0], 200)
+                v0 = self.version()
+                text0 = self.text()
+                # the other page: its change saved
+                if theirs == "forms":
+                    s, r = self.put_v("forms", "txt", {"": {"scale": "fill"}}, v0)
+                elif theirs == "text":
+                    s, r = self.put_v("text", "txt", lines_set(text0, "", "locale", "en_US"), v0)
+                else:
+                    s, r = self.put_v("reset", "txt", None, v0)
+                self.assertEqual(s, 200, r)
+                v1 = r["layer_version"]
+                self.assertNotEqual(v1, v0)
+                with open(self.layer(), "rb") if os.path.exists(self.layer()) else io.BytesIO(b"") as f:
+                    theirs_layer = f.read()
+                # this page, from what it read before: refused, nothing written
+                body = {"text": lines_set(text0, "", "mode", "1024x768"), "forms": {"": {"modes": ["1600x1200"]}},
+                        "reset": None}[mine]
+                del BARE_APP.lines[:]
+                s, r = self.put_v(mine, "txt", body, v0)
+                self.assertEqual((s, r.get("code")), (409, "changed"), r)
+                self.assertEqual(r["layer_version"], v1)
+                self.assertIn("изменился", r["error"])
+                with open(self.layer(), "rb") if os.path.exists(self.layer()) else io.BytesIO(b"") as f:
+                    self.assertEqual(f.read(), theirs_layer)
+                self.assertEqual(BARE_APP.lines, [])
+                # again with the version of now ("save over it"): through
+                s, r = self.put_v(mine, "txt", body, v1)
+                self.assertEqual(s, 200, r)
+        # the reviewer's steps: the text read, the forms elsewhere scale = fill, the
+        # old text with modes saved: 409, scale = fill kept
+        self.setUp()
+        v0, text0 = self.version(), self.text()
+        self.assertEqual(self.put_v("forms", "txt", {"": {"scale": "fill"}}, v0)[0], 200)
+        s, r = self.put_v("text", "txt", lines_add(text0, "", "modes = 1920x1080"), v0)
+        self.assertEqual(s, 409, r)
+        self.assertEqual(effective_meaning(self.base(), self.layer())[("", "scale")], "fill")
+        # no version at all: 428
+        for what, body in (("text", text0), ("forms", {"": {"gamma": "1.1"}}), ("reset", None)):
+            self.assertEqual(self.put_v(what, "txt", body, "")[0], 428, what)
+
+    def test_env_spelling(self):
+        """[env] of a game.ini: the variable is the key as spelled (native.c);
+        the game gets exactly what the text says, the forms keep the spelling"""
+        with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
+            f.write("[env]\nSE1_DATA_DIR = {dir}\nPAN_MESA_DEBUG = linear\n")
+        lay = self.layer("txtn", "game.ini")
+        t = self.text("txtn")
+        cases = [
+            ("a new variable", lines_add(t, "env", "SDL_RENDER_DRIVER = software")),
+            ("one of the game's, another case", lines_set(t, "env", "se1_data_dir", "{dir}").replace(
+                "se1_data_dir = {dir}", "Se1_Data_Dir = {dir}")),
+            ("one of the game's, another case and value", lines_set(t, "env", "pan_mesa_debug", "trace").replace(
+                "pan_mesa_debug = trace", "pan_mesa_DEBUG = trace")),
+            ("the same, its value", lines_set(t, "env", "pan_mesa_debug", "trace").replace(
+                "pan_mesa_debug = trace", "PAN_MESA_DEBUG = trace")),
+        ]
+        for name, text in cases:
+            with self.subTest(name):
+                self.setUp()
+                with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
+                    f.write("[env]\nSE1_DATA_DIR = {dir}\nPAN_MESA_DEBUG = linear\n")
+                s, r = text_put("txtn", text)
+                self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                got = effective_meaning(self.base("txtn"), lay)
+                self.assertEqual(got, read_meaning(text))
+                envs = sorted(k for s_, k in got if s_ == "env")
+                self.assertEqual(envs, sorted(k for s_, k in read_meaning(text) if s_ == "env"))
+        # unchanged spelling and value: nothing written
+        self.setUp()
+        with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
+            f.write("[env]\nSE1_DATA_DIR = {dir}\n")
+        self.assertEqual(text_put("txtn", self.text("txtn"))[1].get("unchanged"), True)
+        # the forms (sections in lower case) keep the spelling: of the game's key,
+        # and of one only the layer has (added by the text)
+        s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))
+        self.assertEqual(s, 200, r)
+        s, r = jreq("PUT", "/api/recipe/txtn/layer", {"sections": {
+            "env": {"se1_data_dir": "/x", "sdl_render_driver": "opengles2"}}})
+        self.assertEqual(s, 200, r)
+        got = effective_meaning(self.base("txtn"), lay)
+        self.assertEqual(got[("env", "SE1_DATA_DIR")], "/x")
+        self.assertEqual(got[("env", "SDL_RENDER_DRIVER")], "opengles2")
+        self.assertNotIn(("env", "sdl_render_driver"), got)
+
+    def test_c_blanks(self):
+        """the readers' blanks are " \\t\\r\\n\\v\\f" (ini.c: fgets, isspace of the C
+        locale): NBSP, U+2028, U+0085 are characters of a key or a value"""
+        t = self.text()
+        # inside a value: kept, and what the game gets is what the page shows after
+        for name, ch in (("U+2028", " "), ("U+0085", "\u0085"), ("NBSP", " "),
+                         ("U+2028 then ;", " ;")):	# no comment: U+2028 is no blank
+            with self.subTest(name):
+                self.setUp()
+                text = lines_set(t, "labels.ru", "a", "клик" + ch + "мышью")
+                s, r = text_put("txt", text)
+                self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                got = effective_meaning(self.base(), self.layer())
+                self.assertEqual(got[("labels.ru", "a")], "клик" + ch + "мышью")
+                self.assertEqual(got, read_meaning(r["text"]))	# the page after the save
+                self.assertEqual(got, read_meaning(text))
+        # before a key: part of its name (no key the game knows): the line's error
+        for name, line in (("NBSP before", " gamma = 1.2"), ("NBSP after the value", "mode = 1024x768 ")):
+            with self.subTest(name):
+                self.setUp()
+                text = lines_drop(t, "", "mode") if "mode" in line else t
+                text = lines_add(text, "", line)
+                s, r = text_put("txt", text)
+                self.assertEqual(s, 400, r)
+                n = text.split("\n").index(line) + 1
+                self.assertIn(n, [e["line"] for e in r["errors"]], r)
+                self.assertIsNone(self.layer_state())
+        # a value with a blank of Unicode at its end the readers keep: unchanged is
+        # not taken for the game's value
+        self.setUp()
+        s, r = text_put("txt", lines_set(t, "labels", "a", "click "))
+        self.assertEqual((s, r.get("unchanged")), (200, False), r)
+        self.assertEqual(effective_meaning(self.base(), self.layer())[("labels", "a")], "click ")
 
     def test_ini_tool_built(self):
         """the check is against bare_app's own merge (not only the server's)"""
@@ -2798,7 +2968,7 @@ class PageTest(unittest.TestCase):
     def kinds(self, cases):
         js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
         part = js[js.index("// UPLOAD-KIND-BEGIN"):js.index("// UPLOAD-KIND-END")]
-        prog = part + "\nconst cases = %s;\nconsole.log(JSON.stringify(cases.map(c => uploadKind(c[0], c[1], c[2]))));\n" \
+        prog = part + "\nconst cases = %s;\nconsole.log(JSON.stringify(cases.map(c => uploadKind(c[0], c[1], c[2], c[3] || []))));\n" \
             % json.dumps(cases)
         r = subprocess.run(["node", "-e", prog], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -2808,9 +2978,14 @@ class PageTest(unittest.TestCase):
     def test_upload_kind(self):
         need = ["d3dx9_43.dll", "arial*.ttf", "vcmi-hota.zip"]
         cases = [
-            # (name, the names dropped with it, the needs of the install folder) -> what
+            # (name, the names dropped with it, the needs of the install folder[, the
+            # names in it]) -> what (the table of uploadKind() in app.js)
             (("setup_pirates_1.0.exe", [], []), {"place": "install"}),
-            (("setup_pirates_1.0-1.bin", [], []), {"place": "install"}),
+            (("setup_pirates_1.0-1.bin", ["setup_pirates_1.0.exe", "setup_pirates_1.0-1.bin"], []), {"place": "install"}),
+            (("setup_pirates_1.0-2.bin", [], [], ["setup_pirates_1.0.exe"]), {"place": "install"}),
+            (("setup_pirates_1.0-1.bin", [], []), ["install", "redist"]),	# alone: asked
+            (("data.bin", ["setup_x.exe"], []), ["install", "redist"]),
+            (("game.exe", [], [], ["game-1.bin"]), {"place": "install"}),
             (("Game Installer.exe", ["Game Installer.exe", "game installer-1.bin"], []), {"place": "install"}),
             (("directx_Jun2010_redist.exe", [], []), {"place": "redist"}),
             (("D3DX9_43.dll", [], need), {"place": "redist"}),

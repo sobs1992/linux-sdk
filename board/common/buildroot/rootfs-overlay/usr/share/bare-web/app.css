@@ -31,7 +31,9 @@ a { color: var(--accent); }
 /* a value is one line (a long one cut with "…", whole in its tooltip); what
    goes with it on the line under it */
 .card .v { font-size: 17px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card .sub { color: var(--dim); font-size: 13px; margin-top: 1px; }
+.card .sub { color: var(--dim); font-size: 13px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal-pre { background: #f6f8fb; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-height: 30vh;
+  overflow: auto; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
 .meter { height: 6px; background: #e7eaf0; border-radius: 3px; margin-top: 8px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--accent); }
 button, .button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: #fff;
@@ -84,6 +86,8 @@ td.key { width: 30%; }
 td.key code { font-weight: 600; }
 .field .vals { margin-bottom: 2px; }
 .field .vals b { font-weight: 500; color: #384152; }
+/* long values without blanks (env, reg) break anywhere: no page wider than its window */
+.field .vals, .preset .small, td.key code { overflow-wrap: anywhere; }
 .field .edit { min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; max-width: 420px; }
 .field textarea.edit { font: 13px/1.4 ui-monospace, Consolas, monospace; }
 .field .err { color: var(--bad); font-size: 13px; }
@@ -192,6 +196,11 @@ dl.facts dd { margin: 0; min-width: 0; }
   .code-box .gutter, .code-box textarea.code { height: 55vh; font-size: 12px; }
   .tabs { overflow-x: auto; scrollbar-width: none; }
   .tabs .tab { white-space: nowrap; padding: 8px 10px; }
-  table.ctl, details > table { display: block; overflow-x: auto; }
+  table.resp.form td.key { width: 100%; }
+  table.resp td.empty { display: none; }
+  table.resp.form tr { padding: 8px 0; }
+  table.resp td.acts a.button, table.resp td.acts button { margin: 0 4px 4px 0; }
+  details > table.resp { border-top: 1px solid var(--line); }
+  input.search { max-width: 100%; }
   .bar { flex-wrap: wrap; }
 }
