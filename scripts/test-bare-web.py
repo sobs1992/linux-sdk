@@ -35,6 +35,10 @@ OVERLAY = os.path.join(SDK, "board", "common", "buildroot", "rootfs-overlay")
 BARE_WEB = os.path.join(OVERLAY, "usr", "lib", "bare-web", "bare_web.py")
 STATIC = os.path.join(OVERLAY, "usr", "share", "bare-web")
 GAME_INSTALL = os.path.join(SDK, "scripts", "game-install")
+# bare_app's sources (errors.ini, ports/wine/wine.ini, src/games/ini_layer.c, its
+# build-host-ut): the SDK's submodule, or a copy of them (TEST_BARE_APP_DIR: a
+# worktree of the SDK without the submodule checked out)
+BARE_APP_SRC = os.environ.get("TEST_BARE_APP_DIR") or os.path.join(SDK, "apps", "bare_app")
 BARE_BACKUP = os.path.join(OVERLAY, "usr", "sbin", "bare-backup")
 
 TOP = tempfile.mkdtemp(prefix="bare-web-test-")
@@ -106,7 +110,7 @@ ENV = {
     "BARE_WEB_UNIT": os.path.join(BIN, "unit"), "BARE_WEB_REBOOT": os.path.join(BIN, "reboot"),
     "BARE_WEB_UPDATE_LOCK": os.path.join(STATE, "system-update.lock"), "BARE_WEB_NET": "192.168.7",
     "BARE_WEB_CARD_RW": os.path.join(BIN, "card-rw"), "BARE_WEB_IP": os.path.join(BIN, "ip"),
-    "BARE_WEB_ERRORS": os.path.join(SDK, "apps", "bare_app", "data", "errors.ini"),
+    "BARE_WEB_ERRORS": os.path.join(BARE_APP_SRC, "data", "errors.ini"),
     "GAME_INSTALL_GAMES": GAMES, "GAME_INSTALL_DATA": DATA, "GAME_INSTALL_RECIPES": os.path.join(TOP, "recipes"),
     "GAME_INSTALL_REDIST": os.path.join(TOP, "system-redist"), "GAME_INSTALL_LOCK": os.path.join(STATE, "gi.lock"),
     "GAME_INSTALL_CARD_RW": os.path.join(BIN, "card-rw"), "GAME_INSTALL_GUIDE": os.path.join(TOP, "guide.html"),
@@ -139,7 +143,7 @@ def free_port():
 # bare_app's stream: a stand-in server of this test on that port (StreamTest)
 ENV["BARE_WEB_STREAM"] = str(free_port())
 # bare_app_wine of the PC's build (a copy) for --actions and --defaults
-HOST_WINE = os.path.join(SDK, "apps", "bare_app", "build-host-ut", "bare_app_wine")
+HOST_WINE = os.path.join(BARE_APP_SRC, "build-host-ut", "bare_app_wine")
 
 
 def make_world():
@@ -166,7 +170,7 @@ def make_world():
     for f in ("gamerecipe.py", "game_pictures.py"):
         shutil.copy(os.path.join(SDK, "scripts", f), os.path.join(r, "scripts", f))
     os.makedirs(os.path.join(r, "apps", "bare_app", "ports", "wine"))
-    shutil.copy(os.path.join(SDK, "apps", "bare_app", "ports", "wine", "wine.ini"),
+    shutil.copy(os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini"),
                 os.path.join(r, "apps", "bare_app", "ports", "wine", "wine.ini"))
     # installed games and their logs
     os.makedirs(os.path.join(GAMES, "coldfear"))
@@ -311,6 +315,48 @@ class Test(unittest.TestCase):
         self.assertEqual(st["battery"]["capacity"], 77)
         touch(os.path.join(STATE, "usb-disk"))
         self.assertTrue(jreq("GET", "/api/status")[1]["card"]["usb_disk"])
+
+    def test_status_more(self):
+        """the status page's other cards: the game running, the sound (bare_app.conf,
+        state.json), the games launched last; nothing made up when not known"""
+        run, conf = ENV["BARE_WEB_RUN"], ENV["BARE_WEB_CONF"]
+        for p in (os.path.join(run, "state.json"), os.path.join(run, "games.json"), conf):
+            if os.path.exists(p):
+                os.remove(p)
+        st = jreq("GET", "/api/status")[1]
+        self.assertEqual((st["running"], st["bare_app"]), (None, False))
+        self.assertEqual(st["audio"], {"out": None, "levels": {}, "now": None})
+        self.assertEqual([g["id"] for g in st["recent"]][:1], ["homm3"] if os.path.getmtime(
+            os.path.join(LOGS, "homm3", "1.log")) > os.path.getmtime(os.path.join(LOGS, "coldfear", "1.log"))
+            else ["coldfear"])
+        # coldfear launched last: first, its name from its wine.ini
+        os.utime(os.path.join(LOGS, "coldfear", "1.log"), (time.time() + 5, time.time() + 5))
+        rec = jreq("GET", "/api/status")[1]["recent"]
+        self.assertEqual(rec[0], {"id": "coldfear", "name": "Cold Fear", "time": rec[0]["time"], "there": True})
+        self.assertEqual(rec[1]["name"], "Heroes of Might and Magic III")
+        with open(conf, "w") as f:
+            f.write("audio_out=headphones\nvolume=40\nvolume_headphones=25\nvolume_bt=x\n")
+        with open(os.path.join(run, "games.json"), "w") as f:
+            json.dump({"version": 1, "pid": os.getpid(), "running": {"folder": "coldfear", "pid": 1},
+                       "games": [{"folder": "coldfear", "name": "Cold Fear (bare_app)", "kind": "wine"}]}, f)
+        with open(os.path.join(run, "state.json"), "w") as f:
+            json.dump({"running": "coldfear", "fps": 29.5, "minimized": False,
+                       "audio": {"sink": "headphones", "volume": 25}, "time": int(time.time())}, f)
+        try:
+            st = jreq("GET", "/api/status")[1]
+            self.assertEqual(st["running"], {"folder": "coldfear", "name": "Cold Fear (bare_app)", "fps": 29.5,
+                                             "minimized": False})
+            self.assertEqual(st["audio"], {"out": "headphones", "levels": {"speaker": 40, "headphones": 25},
+                                           "now": {"sink": "headphones", "volume": 25}})
+            # state.json older than 3 s: no game by it, no sound of now
+            old = time.time() - 10
+            os.utime(os.path.join(run, "state.json"), (old, old))
+            st = jreq("GET", "/api/status")[1]
+            self.assertEqual(st["audio"]["now"], None)
+            self.assertEqual(st["running"]["fps"], None)	# games.json still says it runs
+        finally:
+            for p in (os.path.join(run, "state.json"), os.path.join(run, "games.json"), conf):
+                os.remove(p)
 
     def test_static(self):
         s, h, d = req("GET", "/")
@@ -1514,6 +1560,109 @@ class SavesTest(unittest.TestCase):
         self.assertEqual(req("DELETE", "/api/saves/copy/data/..%2fbare_app.conf")[0], 404)
         self.assertEqual(req("GET", "/api/saves/copy/data/x.zip")[0], 404)
 
+
+    def copies_made(self):
+        """two copies on the card, one in /data (made by the real bare-backup)"""
+        names = []
+        for where in ("card", "card"):
+            s, r = jreq("POST", "/api/saves/backup", {"game": "pirates"})
+            self.assertEqual(s, 200, r)
+            names.append((r["where"], r["name"]))
+            time.sleep(1.1)	# a copy's name has its second
+        d = os.path.join(DATA, "backups")
+        os.makedirs(d, exist_ok=True)
+        shutil.copy(os.path.join(GAMES, "backups", names[0][1]), os.path.join(d, "saves-pirates-2026-01-01_00-00-00.zip"))
+        names.append(("data", "saves-pirates-2026-01-01_00-00-00.zip"))
+        return names
+
+    def test_delete_copy(self):
+        """«Удалить копию»: only that copy, the card through card-rw"""
+        names = self.copies_made()
+        (w1, n1), (w2, n2), (w3, n3) = names
+        n = len(card_rw_calls())
+        s, r = jreq("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n1))
+        self.assertEqual(s, 200, r)
+        self.assertFalse(os.path.exists(os.path.join(GAMES, "backups", n1)))
+        self.assertTrue(os.path.exists(os.path.join(GAMES, "backups", n2)))
+        self.assertTrue(os.path.exists(os.path.join(DATA, "backups", n3)))
+        self.assertEqual([c[0] for c in card_rw_calls()[n:]], ["begin", "end"])
+        card_rw_balanced(self, n)
+        n = len(card_rw_calls())
+        s, r = jreq("DELETE", "/api/saves/copy/data/" + urllib.parse.quote(n3))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(card_rw_calls()[n:], [])	# /data: no card-rw
+        self.assertEqual([(c["where"], c["name"]) for c in jreq("GET", "/api/saves")[1]["copies"]], [("card", n2)])
+        self.assertEqual(jreq("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n1))[0], 404)	# again
+        # the card given to the computer: not deleted
+        touch(os.path.join(STATE, "usb-disk"))
+        try:
+            s, r = jreq("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n2))
+            self.assertEqual(s, 503, r)
+        finally:
+            os.remove(os.path.join(STATE, "usb-disk"))
+        self.assertTrue(os.path.exists(os.path.join(GAMES, "backups", n2)))
+        # a GET deletes nothing; a form of another site cannot
+        self.assertEqual(req("GET", "/api/saves/copy/card/" + urllib.parse.quote(n2))[0], 200)
+        self.assertEqual(req("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n2), page=False)[0], 403)
+        self.assertTrue(os.path.exists(os.path.join(GAMES, "backups", n2)))
+
+    def test_delete_copy_refused_while_copying(self):
+        """bare-backup making or restoring a copy (its lock held): 409, the copy
+        is there; once it is done, deleted"""
+        (_, n1), _, _ = self.copies_made()
+        fd = os.open(ENV["BARE_WEB_BACKUP_LOCK"], os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            n = len(card_rw_calls())
+            s, r = jreq("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n1))
+            self.assertEqual((s, r.get("code")), (409, "busy"), r)
+            self.assertIn("копия", r["error"])
+            self.assertTrue(os.path.exists(os.path.join(GAMES, "backups", n1)))
+            self.assertEqual(card_rw_calls()[n:], [])
+        finally:
+            os.close(fd)
+        s, r = jreq("DELETE", "/api/saves/copy/card/" + urllib.parse.quote(n1))
+        self.assertEqual(s, 200, r)
+        # the delete holds the lock while it runs: bare-backup's wait for it
+        # (Lock(30)) takes the lock after it, not meanwhile; it is free again
+        fd = os.open(ENV["BARE_WEB_BACKUP_LOCK"], os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
+    def test_delete_copy_only_inside(self):
+        """names that leave the copies' directory, links: 404, nothing deleted"""
+        (_, n1), _, (_, n3) = self.copies_made()
+        outside = os.path.join(TOP, "saves-outside-2026-01-01_00-00-00.zip")
+        touch(outside, b"keep me")
+        conf_md5 = hashlib.md5(open(ENV["BARE_BACKUP_CONF"], "rb").read()).hexdigest()
+        bad = ["..%2Fbare_app.conf", "..%2F..%2Fsaves-outside-2026-01-01_00-00-00.zip",
+               "%2E%2E%2F%2E%2E%2Fsaves-outside-2026-01-01_00-00-00.zip",
+               urllib.parse.quote(outside, safe=""), "saves-x%5C..%5Cy.zip", ".saves-hidden.zip",
+               "notsaves.zip", "saves-pirates.txt", ""]
+        for name in bad:
+            for where in ("card", "data", "other"):
+                with self.subTest(where=where, name=name):
+                    s, _, _ = req("DELETE", "/api/saves/copy/%s/%s" % (where, name))
+                    self.assertIn(s, (400, 404), name)
+        self.assertEqual(req("DELETE", "/api/saves/copy/card/a/" + urllib.parse.quote(n1))[0], 404)
+        # a link in the copies' directory, to a file outside
+        link = os.path.join(DATA, "backups", "saves-link-2026-01-02_00-00-00.zip")
+        os.symlink(outside, link)
+        try:
+            self.assertEqual(req("DELETE", "/api/saves/copy/data/" + os.path.basename(link))[0], 404)
+            self.assertTrue(os.path.lexists(link))
+        finally:
+            os.remove(link)
+        with open(outside, "rb") as f:
+            self.assertEqual(f.read(), b"keep me")
+        with open(ENV["BARE_BACKUP_CONF"], "rb") as f:
+            self.assertEqual(hashlib.md5(f.read()).hexdigest(), conf_md5)
+        self.assertTrue(os.path.exists(os.path.join(GAMES, "backups", n1)))
+        self.assertTrue(os.path.exists(os.path.join(DATA, "backups", n3)))
+        os.remove(outside)
+
     def test_saves_without_bare_app(self):
         os.remove(os.path.join(ENV["BARE_BACKUP_RUN"], "games.json"))
         s, r = jreq("GET", "/api/saves")
@@ -1649,7 +1798,7 @@ class RecipeTest(unittest.TestCase):
                 shutil.rmtree(d)
         self.pirates = os.path.join(GAMES, "pirates")
         os.makedirs(self.pirates, exist_ok=True)
-        shutil.copy(os.path.join(SDK, "apps", "bare_app", "ports", "wine", "wine.ini"),
+        shutil.copy(os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini"),
                     os.path.join(self.pirates, "wine.ini"))
         os.makedirs(os.path.join(GAMES, "fake"), exist_ok=True)
         with open(os.path.join(GAMES, "fake", "game.ini"), "w") as f:
@@ -2089,6 +2238,552 @@ class RecipeTest(unittest.TestCase):
         # a base without top lines
         text = bw.merge_text("[keys]\na = b\n", [("", "mode", "1024x768")])
         self.assertEqual(bw.ini_sections(bw.ini_parse(text)), {"": {"mode": "1024x768"}, "keys": {"a": "b"}})
+
+# ---- the recipe as a text: the File tab (docs/ui-polish-plan.md C5) --------------
+
+INI_TOOL_C = r"""
+#include <stdio.h>
+#include <string.h>
+#include "ini.h"
+#include "ini_layer.h"
+static bool pr(const char *s, const char *k, const char *v, void *ud)
+{
+	(void)ud;
+	printf("%s\t%s\t%s\n", s, k, v);
+	return true;
+}
+int main(int argc, char **argv)
+{
+	enum ini_layer_state st;
+	char err[256];
+	int rc;
+
+	if (argc == 3 && !strcmp(argv[1], "read"))
+		return ini_read(argv[2], pr, NULL) < 0;
+	if (argc != 5 || strcmp(argv[1], "merge"))
+		return 1;
+	rc = ini_layer_read(argv[2], argv[3], argv[4], pr, NULL, &st, err, sizeof(err));
+	if (st == INI_LAYER_BROKEN)
+		fprintf(stderr, "broken: %s\n", err);
+	return rc < 0 ? 2 : st == INI_LAYER_BROKEN ? 3 : 0;
+}
+"""
+_INI_TOOL = []
+
+
+def ini_tool():
+    """bare_app's own ini.c and ini_layer.c built for the PC (a program of this
+    test: "read FILE", "merge BASE LAYER OUT"); None without them or a compiler"""
+    if _INI_TOOL:
+        return _INI_TOOL[0]
+    src = os.path.join(BARE_APP_SRC, "src", "games")
+    d = os.path.join(TOP, "ini-tool")
+    out = os.path.join(d, "ini-tool")
+    tool = None
+    if os.path.isfile(os.path.join(src, "ini_layer.c")) and shutil.which("cc"):
+        os.makedirs(os.path.join(d, "core"), exist_ok=True)
+        with open(os.path.join(d, "core", "log.h"), "w") as f:
+            f.write("#include <stdio.h>\n#define LOGW(tag, ...) (fprintf(stderr, __VA_ARGS__), fputc('\\n', stderr))\n")
+        with open(os.path.join(d, "main.c"), "w") as f:
+            f.write(INI_TOOL_C)
+        r = subprocess.run(["cc", "-std=gnu11", "-O1", "-I", d, "-I", src, "-o", out, os.path.join(d, "main.c"),
+                            os.path.join(src, "ini.c"), os.path.join(src, "ini_layer.c")],
+                           capture_output=True, text=True)
+        tool = out if r.returncode == 0 else None
+        if r.returncode:
+            sys.stderr.write("ini tool not built: %s\n" % r.stderr)
+    _INI_TOOL.append(tool)
+    return tool
+
+
+def tool_entries(out):
+    return [tuple((l.split("\t", 2) + ["", ""])[:3]) for l in out.splitlines()]
+
+
+def meaning(entries):
+    """what the readers take of ini entries (not the server's code): a key's
+    last value, a list's (reg, modes, saves, needs at the top) values that are
+    not empty in order; sections and keys in any case"""
+    out = {}
+    for s, k, v in entries:
+        key = (s.lower(), k.lower())
+        if not s and k.lower() in ("reg", "modes", "saves", "needs"):
+            if v:
+                out[key] = out.get(key, ()) + (v,)
+        else:
+            out[key] = v
+    return out
+
+
+def read_meaning(text):
+    """the text read by bare_app's ini_read() (the tool), else by the server's parser"""
+    tool = ini_tool()
+    if not tool:
+        return meaning(bw.ini_parse(text))
+    p = os.path.join(TOP, "ini-tool", "text.ini")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+    r = subprocess.run([tool, "read", p], capture_output=True, text=True)
+    return meaning(tool_entries(r.stdout))
+
+
+def effective_meaning(base, layer):
+    """what bare_app makes of the game's ini and the layer (ini_layer.c through
+    the tool; else the server's merge): the effective file read back"""
+    tool = ini_tool()
+    if not tool:
+        with open(base, encoding="utf-8") as f:
+            b = bw.ini_parse(f.read())
+        if not os.path.exists(layer):
+            return meaning(b)
+        with open(layer, encoding="utf-8") as f:
+            return meaning(bw.ini_merge(b, bw.ini_parse(f.read(), strict=True)))
+    out = os.path.join(TOP, "ini-tool", "effective.ini")
+    r = subprocess.run([tool, "merge", base, layer if os.path.exists(layer) else os.path.join(TOP, "nothere"), out],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    return meaning(tool_entries(r.stdout))
+
+
+def text_put(folder, text, ctype="text/plain; charset=utf-8"):
+    body = text if isinstance(text, bytes) else text.encode()
+    s, h, d = req("PUT", "/api/recipe/%s/text" % folder, body, {"Content-Type": ctype})
+    return s, json.loads(d)
+
+
+def _sec_of(t):
+    return t[1:t.find("]")].strip().lower() if "]" in t else t[1:].strip().lower()
+
+
+def _is_key(t, key):
+    return "=" in t and not t.startswith((";", "#")) and t.partition("=")[0].strip().lower() == key
+
+
+def lines_set(text, sec, key, value):
+    """the first line of key in sec given value (key = value)"""
+    out, cur, done = [], "", False
+    for l in text.split("\n"):
+        t = l.strip()
+        if t.startswith("["):
+            cur = _sec_of(t)
+        elif not done and cur == sec and _is_key(t, key):
+            l, done = "%s = %s" % (key, value), True
+        out.append(l)
+    assert done, (sec, key)
+    return "\n".join(out)
+
+
+def lines_drop(text, sec, key, nth=None):
+    """the lines of key in sec dropped (nth: only that one of them, from 0)"""
+    out, cur, i = [], "", 0
+    for l in text.split("\n"):
+        t = l.strip()
+        if t.startswith("["):
+            cur = _sec_of(t)
+        elif cur == sec and _is_key(t, key):
+            i += 1
+            if nth is None or nth == i - 1:
+                continue
+        out.append(l)
+    return "\n".join(out)
+
+
+def lines_add(text, sec, line):
+    """line at the end of section sec ("" the top: before the first section)"""
+    ls = text.split("\n")
+    starts = [i for i, l in enumerate(ls) if l.strip().startswith("[")]
+    if not sec:
+        at = starts[0] if starts else len(ls)
+    else:
+        mine = [i for i in starts if _sec_of(ls[i].strip()) == sec]
+        if not mine:
+            return text.rstrip("\n") + "\n[%s]\n%s\n" % (sec, line)
+        nxt = [i for i in starts if i > mine[0]]
+        at = nxt[0] if nxt else len(ls)
+    while at > 0 and not ls[at - 1].strip():
+        at -= 1
+    return "\n".join(ls[:at] + [line] + ls[at:])
+
+
+def list_lines(text, key):
+    """the lines of a list key at the top (before the first section)"""
+    out = []
+    for l in text.split("\n"):
+        if l.strip().startswith("["):
+            break
+        if _is_key(l.strip(), key):
+            out.append(l)
+    return out
+
+
+def lines_swap(text, key, i, j):
+    ls = text.split("\n")
+    mine = list_lines(text, key)
+    idx = [n for n, l in enumerate(ls) if l in mine]
+    ls[idx[i]], ls[idx[j]] = ls[idx[j]], ls[idx[i]]
+    return "\n".join(ls)
+
+
+# the Windows game of the File tab's tests: bare_app's own wine.ini with lists
+# of more than one line (reg, modes, saves) and a writable
+TEXT_EXTRA = ("reg = HKLM\\Software\\Test\\One=1\nreg = HKLM\\Software\\Test\\Two=2\n"
+              "reg = HKLM\\Software\\Test\\Three=3\nmodes = 1600x1200\nsaves = Saved Games/pirates\n"
+              "writable = save\n")
+
+
+class TextTest(unittest.TestCase):
+    """the File tab: the recipe saved as its whole text (PUT /api/recipe/F/text):
+    the layer is its difference from the game's ini; what bare_app makes of it
+    (ini_layer.c built here, else the server's merge) is what the text says"""
+
+    def setUp(self):
+        for d in (os.path.join(GAMES, "recipes"), os.path.join(ENV["BARE_WEB_RUN"], "ini")):
+            if os.path.isdir(d):
+                shutil.rmtree(d)
+        self.dir = os.path.join(GAMES, "txt")
+        os.makedirs(self.dir, exist_ok=True)
+        with open(os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini"), encoding="utf-8") as f:
+            base = f.read()
+        at = base.index("\n[keys]")
+        self.base_text = base[:at] + "\n" + TEXT_EXTRA + base[at:]
+        with open(os.path.join(self.dir, "wine.ini"), "w", encoding="utf-8") as f:
+            f.write(self.base_text)
+        self.ndir = os.path.join(GAMES, "txtn")
+        os.makedirs(self.ndir, exist_ok=True)
+        self.nbase_text = ("; a game of its own engine\nname = Native\nexe = native\nneeds = a.pak\nneeds = b.pak\n"
+                           "fps_limit = 60\n[labels]\na = jump\nb = fire\n")
+        with open(os.path.join(self.ndir, "game.ini"), "w", encoding="utf-8") as f:
+            f.write(self.nbase_text)
+        self.state()
+        run = ENV["BARE_WEB_RUN"]
+        BARE_APP.games = {
+            "txt": (os.path.join(self.dir, "wine.ini"), self.layer(), os.path.join(run, "ini", "txt.ini")),
+            "txtn": (os.path.join(self.ndir, "game.ini"), self.layer("txtn", "game.ini"),
+                     os.path.join(run, "ini", "txtn.game.ini"))}
+        del BARE_APP.lines[:]
+        p = os.path.join(run, "state.json")
+        if os.path.exists(p):
+            os.remove(p)
+
+    def state(self, running=None, extra=()):
+        with open(os.path.join(ENV["BARE_WEB_RUN"], "games.json"), "w") as f:
+            json.dump({"version": 1, "pid": os.getpid(), "running": running, "games": [
+                {"folder": "txt", "name": "Text game", "kind": "wine", "key": "00007e47", "dir": self.dir,
+                 "available": True, "storage": []},
+                {"folder": "txtn", "name": "Native", "kind": "native", "key": "0000ea71", "dir": self.ndir,
+                 "available": True, "storage": []},
+                {"folder": "homm3", "name": "Heroes", "kind": "homm3", "key": "fef6251f",
+                 "dir": os.path.join(GAMES, "heroes3"), "available": True, "storage": []}] + list(extra)}, f)
+
+    def layer(self, folder="txt", ini="wine.ini"):
+        return os.path.join(GAMES, "recipes", folder, ini)
+
+    def base(self, folder="txt"):
+        return os.path.join(self.dir, "wine.ini") if folder == "txt" else os.path.join(self.ndir, "game.ini")
+
+    def text(self, folder="txt"):
+        s, r = jreq("GET", "/api/recipe/" + folder)
+        self.assertEqual(s, 200, r)
+        return r["text"]
+
+    def layer_state(self):
+        try:
+            with open(self.layer(), "rb") as f:
+                return f.read(), os.stat(self.layer()).st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def saved_as_text(self, folder, text):
+        """after a save: what bare_app makes of it (ini_layer.c), the page anew,
+        the forms' data, the export: all of them what the text says"""
+        ini = "wine.ini" if folder == "txt" else "game.ini"
+        want = read_meaning(text)
+        self.assertEqual(effective_meaning(self.base(folder), self.layer(folder, ini)), want)
+        s, r = jreq("GET", "/api/recipe/" + folder)
+        self.assertEqual(read_meaning(r["text"]), want)	# read again: the same
+        # the forms: the layer they edit is the file's; the effective ini the server shows
+        lay = self.layer(folder, ini)
+        if os.path.exists(lay):
+            with open(lay, encoding="utf-8") as f:
+                self.assertEqual(r["layer"], bw.ini_sections(bw.ini_parse(f.read())))
+        else:
+            self.assertIsNone(r["layer"])
+        eff = {}
+        for (s_, k), v in want.items():
+            eff.setdefault(s_, {})[k] = list(v) if isinstance(v, tuple) else v
+        shown = {}
+        for s_, keys in r["effective"].items():
+            for k, v in keys.items():
+                if v != []:
+                    shown.setdefault(s_, {})[k] = v
+        self.assertEqual(shown, eff)
+        # the export: its ini is what the text says
+        s, h, d = req("POST", "/api/recipe/%s/export" % folder)
+        self.assertEqual(s, 200, d)
+        with zipfile.ZipFile(io.BytesIO(d)) as z:
+            self.assertEqual(read_meaning(z.read("games/%s/overlay/%s" % (folder, ini)).decode()), want)
+        return r
+
+    # the edits of the matrix: (name, change of the text, what comes: "ok",
+    # "unchanged", or (status, the line of the error or None, a piece of its words))
+    EDITS = [
+        ("as it is", lambda t: t, "unchanged"),
+        ("scalar", lambda t: lines_set(t, "", "mode", "1024x768"), "ok"),
+        ("scalar, other case", lambda t: lines_set(t, "", "mode", "1024x768").replace(
+            "mode = 1024x768", "MODE = 1024x768"), "ok"),
+        ("new key", lambda t: lines_add(t, "", "cursor = hidden"), "ok"),
+        ("recipe's key dropped", lambda t: lines_drop(t, "", "locale"), "ok"),
+        ("recipe's empty key dropped", lambda t: lines_drop(t, "", "args"), "ok"),
+        ("reg added", lambda t: lines_add(t, "", "reg = HKLM\\Software\\Test\\Four=4"), "ok"),
+        ("reg one dropped", lambda t: lines_drop(t, "", "reg", 1), "ok"),
+        ("reg all dropped", lambda t: lines_drop(t, "", "reg"), "ok"),
+        ("reg reordered", lambda t: lines_swap(t, "reg", 0, 1), "ok"),
+        ("modes added", lambda t: lines_add(t, "", "modes = 1920x1080"), "ok"),
+        ("modes reordered", lambda t: lines_swap(t, "modes", 0, 1), "ok"),
+        ("saves one dropped", lambda t: lines_drop(t, "", "saves", 0), "ok"),
+        ("env item dropped", lambda t: lines_set(t, "", "env", "BOX64_DYNAREC_BIGBLOCK=3 WINE_FAST_MUTEX=1"), "ok"),
+        ("dlls changed", lambda t: lines_set(t, "", "dlls", "msvcp71=n,b"), "ok"),
+        ("writable item added", lambda t: lines_set(t, "", "writable", "save, options.ini"), "ok"),
+        ("[keys] changed", lambda t: lines_set(t, "keys", "a", "ctrl+s"), "ok"),
+        ("[keys] dropped", lambda t: lines_drop(t, "keys", "b"), "ok"),
+        ("[keys] added", lambda t: lines_add(t, "keys", "up = w"), "ok"),
+        ("[labels] changed", lambda t: lines_set(t, "labels", "a", "fire"), "ok"),
+        ("[labels.ru] dropped", lambda t: lines_drop(t, "labels.ru", "f4"), "ok"),
+        ("[labels.ru] added", lambda t: lines_add(t, "labels.ru", "start = пуск"), "ok"),
+        ("new section", lambda t: lines_add(t, "newsec", "k = v"), "ok"),
+        ("comment added", lambda t: lines_add(t, "", "; my own note"), "unchanged"),
+        ("unknown key", lambda t: lines_add(t, "", "newthing = 1"), "ok"),
+        ("not a line", lambda t: lines_add(t, "keys", "this is not ini"), (400, "this is not ini", "нет «=»")),
+        ("section without ]", lambda t: lines_add(t, "", "[keys"), (400, "[keys", "раздел")),
+        ("key twice", lambda t: lines_add(t, "", "mode = 640x480"), (400, "mode = 640x480", "уже есть")),
+        ("[keys] key twice", lambda t: lines_add(t, "keys", "a = esc"), (400, "a = esc", "уже есть")),
+        ("bad value", lambda t: lines_set(t, "", "mode", "big"), (400, "mode = big", "mode")),
+        ("bad key name", lambda t: lines_add(t, "", "bad key = 1"), (400, "bad key = 1", "имя ключа")),
+        ("empty value", lambda t: lines_set(t, "", "locale", ""), (400, "locale = ", "нет значения")),
+        ("comment in value", lambda t: lines_set(t, "keys", "a", ";esc"), (400, "a = ;esc", "комментарий")),
+        ("exe dropped", lambda t: lines_drop(t, "", "exe"), (400, None, "exe")),
+        ("empty text", lambda t: "", (400, None, "пуст")),
+        ("comments only", lambda t: "; nothing\n\n", (400, None, "пуст")),
+    ]
+    if os.path.isfile(HOST_WINE):	# the actions of [keys] are bare_app_wine's (--actions)
+        EDITS.append(("not a key", lambda t: lines_set(t, "keys", "a", "nokey"), (400, "a = nokey", "клавиша")))
+
+    # the layer before: none, changes (one key only the layer has), drops
+    LAYERS = {
+        "none": None,
+        "changes": {"": {"mode": "640x480", "gamma": "1.1", "reg": ["HKLM\\Software\\Test\\Only=9"]},
+                    "keys": {"a": "esc"}, "labels.ru": {"select": "меню"}},
+        "drops": {"": {"locale": "", "saves": []}, "keys": {"f4": ""}, "labels": {"f4": ""}},
+    }
+
+    def test_matrix(self):
+        for lname, lay in self.LAYERS.items():
+            for name, change, want in self.EDITS:
+                with self.subTest(layer=lname, edit=name):
+                    self.setUp()
+                    if lay:
+                        s, r = jreq("PUT", "/api/recipe/txt/layer", {"sections": lay})
+                        self.assertEqual(s, 200, r)
+                    before = self.layer_state()
+                    try:
+                        text = change(self.text())
+                    except (AssertionError, IndexError):
+                        continue	# that key is not in this layer's text (dropped by it)
+                    if text == self.text() and want == "ok":
+                        want = "unchanged"	# this layer made that change already
+                    del BARE_APP.lines[:]
+                    time.sleep(0.01)
+                    s, r = text_put("txt", text)
+                    if want == "unchanged":
+                        self.assertEqual((s, r.get("unchanged")), (200, True), r)
+                        self.assertEqual(self.layer_state(), before)	# not even written again
+                        self.assertEqual(BARE_APP.lines, [])
+                        self.assertEqual(r["comments_dropped"], "; my own note" in text)
+                        continue
+                    if want == "ok":
+                        self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                        self.assertIn("reload txt", BARE_APP.lines)
+                        self.saved_as_text("txt", text)
+                        # the layer: only what differs from the game's ini
+                        base = meaning(bw.ini_parse(self.base_text))
+                        if os.path.exists(self.layer()):
+                            with open(self.layer(), encoding="utf-8") as f:
+                                lay_ents = bw.ini_parse(f.read())
+                            for sec, k, v in lay_ents:
+                                if not bw.is_list(sec, k):
+                                    self.assertNotEqual(base.get((sec.lower(), k.lower())), v or None, (sec, k, v))
+                        if name == "unknown key":
+                            self.assertTrue(any("newthing" in w["text"] and w["line"] for w in r["warnings"]), r)
+                        # the reset: the game's ini as it is, the text too
+                        s, r = jreq("DELETE", "/api/recipe/txt/layer")
+                        self.assertEqual(s, 200, r)
+                        self.assertEqual(self.text(), self.base_text)
+                        continue
+                    status, line, words = want
+                    self.assertEqual(s, status, r)
+                    self.assertIn(words, r["error"])
+                    if line is not None:
+                        ls = text.split("\n")
+                        n = len(ls) - ls[::-1].index(line)	# the last line of it: the new one
+                        self.assertIn(n, [e["line"] for e in r["errors"]], r["errors"])
+                        self.assertIn("строка %d" % n, r["error"])
+                    self.assertEqual(self.layer_state(), before)	# nothing written
+                    self.assertEqual(BARE_APP.lines, [])
+
+    def test_layer_only_key_dropped(self):
+        """a key only the layer had, gone from the text: gone from the layer"""
+        jreq("PUT", "/api/recipe/txt/layer", {"sections": self.LAYERS["changes"]})
+        text = lines_drop(lines_drop(self.text(), "", "gamma"), "labels.ru", "select")
+        self.assertNotIn(("", "gamma"), read_meaning(text))
+        s, r = text_put("txt", text)
+        self.assertEqual(s, 200, r)
+        with open(self.layer(), encoding="utf-8") as f:
+            lay = f.read()
+        self.assertNotIn("gamma", lay)
+        self.assertNotIn("select", lay)
+        self.saved_as_text("txt", text)
+
+    def test_line_ends_and_bom(self):
+        """Windows' Notepad: CRLF and a BOM; a lone CR too"""
+        text = lines_set(self.text(), "", "mode", "1024x768")
+        for body in (b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode(), text.replace("\n", "\r").encode()):
+            with self.subTest(body=body[:5]):
+                self.setUp()
+                s, r = text_put("txt", body)
+                self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                with open(self.layer(), "rb") as f:
+                    self.assertNotIn(b"\r", f.read())
+                self.saved_as_text("txt", text)
+        # the text as it is in CRLF with a BOM: unchanged
+        self.setUp()
+        s, r = text_put("txt", b"\xef\xbb\xbf" + self.base_text.replace("\n", "\r\n").encode())
+        self.assertEqual((s, r.get("unchanged")), (200, True), r)
+        self.assertIsNone(self.layer_state())
+
+    def test_not_utf8_and_too_big(self):
+        text = lines_set(self.text(), "labels.ru", "a", "клик мышью")
+        n = text.split("\n").index("a = клик мышью") + 1
+        body = b"\n".join(l.encode("cp1251") if l == "a = клик мышью" else l.encode()
+                           for l in text.split("\n"))
+        s, r = text_put("txt", body)
+        self.assertEqual(s, 400, r)
+        self.assertIn("строка %d" % n, r["error"])
+        self.assertIn("UTF-8", r["error"])
+        # a text over 256 KB: refused by its Content-Length, before its body
+        with socket.create_connection(("127.0.0.1", PORT), timeout=10) as so:
+            so.sendall(b"PUT /api/recipe/txt/text HTTP/1.1\r\n" + HOSTB +
+                       b"Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % ((256 << 10) + 1))
+            answer = so.recv(4096).decode()
+        self.assertTrue(answer.startswith("HTTP/1.1 413"), answer)
+        self.assertIn("256", answer)
+        # just within: read, refused by its lines
+        s, r = text_put("txt", (";" + "x" * 900 + "\n") * 280)
+        self.assertEqual(s, 400, r)
+        self.assertIsNone(self.layer_state())
+
+    def test_while_the_game_runs(self):
+        """as the forms: saved, in effect from the next start"""
+        self.state(running={"folder": "txt", "key": "00007e47", "pid": os.getpid()})
+        text = lines_set(self.text(), "", "mode", "1024x768")
+        s, r = text_put("txt", text)
+        self.assertEqual((s, r["running"]), (200, True), r)
+        self.saved_as_text("txt", text)
+
+    def test_native_and_built_in(self):
+        t = self.text("txtn")
+        self.assertEqual(t, self.nbase_text)
+        self.assertEqual(text_put("txtn", t)[1].get("unchanged"), True)
+        for change in (lambda x: lines_set(x, "", "fps_limit", "30"), lambda x: lines_add(x, "", "needs = c.pak"),
+                       lambda x: lines_drop(x, "", "needs", 0), lambda x: lines_drop(x, "labels", "a"),
+                       lambda x: lines_add(x, "labels.ru", "a = прыжок")):
+            with self.subTest(text=change(t)):
+                self.setUp()
+                s, r = text_put("txtn", change(t))
+                self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                self.saved_as_text("txtn", change(t))
+        # bare_app's own game: no file of a recipe, no text
+        s, r = jreq("GET", "/api/recipe/homm3")
+        self.assertNotIn("text", r)
+        self.assertEqual(text_put("homm3", "name = x\n")[0], 400)
+        self.assertEqual(text_put("nothere", "name = x\n")[0], 404)
+        self.assertEqual(text_put("..", "name = x\n")[0], 400)
+        self.assertEqual(req("PUT", "/api/recipe/txt/text", b"name = x\n", {"Content-Type": "text/plain"},
+                             page=False)[0], 403)
+
+    def test_broken_layer_kept_when_unchanged(self):
+        """a layer bare_app does not take: the text is the game's ini, and saving
+        it unchanged writes nothing (the reset or a change replaces it)"""
+        os.makedirs(os.path.dirname(self.layer()))
+        with open(self.layer(), "w") as f:
+            f.write("not a layer\n")
+        s, r = jreq("GET", "/api/recipe/txt")
+        self.assertEqual(r["text"], self.base_text)
+        self.assertTrue(r["layer_problem"])
+        s, r = text_put("txt", r["text"])
+        self.assertEqual((s, r.get("unchanged")), (200, True), r)
+        with open(self.layer()) as f:
+            self.assertEqual(f.read(), "not a layer\n")
+        s, r = text_put("txt", lines_set(self.base_text, "", "mode", "1024x768"))
+        self.assertEqual(s, 200, r)
+        self.assertEqual(file_lines(self.layer()), ["mode = 1024x768"])
+
+    def test_every_recipe_of_the_sdk(self):
+        """round trip over every recipe of the repository: its text as the page
+        shows it saved unchanged writes nothing; changed (a key of it dropped, a
+        key added, a list reordered), what bare_app makes of the layer is the
+        text; the reset gives the recipe back"""
+        files = sorted(set(
+            [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(SDK, "games")) for f in fs
+             if f in ("wine.ini", "game.ini")] + [os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini")]))
+        self.assertGreater(len(files), 30)
+        extra = []
+        for i, p in enumerate(files):
+            d = os.path.join(GAMES, "rt%02d" % i)
+            os.makedirs(d, exist_ok=True)
+            shutil.copy(p, os.path.join(d, os.path.basename(p)))	# a copy: the SDK's never written
+            extra.append({"folder": "rt%02d" % i, "name": p, "kind": "native" if p.endswith("game.ini") else "wine",
+                          "key": "%08x" % i, "dir": d, "available": True, "storage": []})
+        self.state(extra=extra)
+        try:
+            for i, p in enumerate(files):
+                folder, ini = "rt%02d" % i, os.path.basename(p)
+                base = os.path.join(GAMES, folder, ini)
+                layer = self.layer(folder, ini)
+                with self.subTest(recipe=os.path.relpath(p, SDK)):
+                    with open(p, encoding="utf-8") as f:
+                        src = f.read()
+                    t = self.text(folder)
+                    self.assertEqual(t.rstrip("\n"), src.rstrip("\n"))
+                    s, r = text_put(folder, t)
+                    self.assertEqual((s, r.get("unchanged")), (200, True), r)
+                    self.assertFalse(os.path.exists(layer))
+                    ents = bw.ini_parse(src)
+                    scalars = [(s_, k) for s_, k, v in ents if v and not bw.is_list(s_, k)
+                               and k.lower() not in ("name", "exe")]
+                    changed = t
+                    if scalars:	# a key of the recipe dropped
+                        changed = lines_drop(changed, scalars[-1][0].lower(), scalars[-1][1].lower())
+                    changed = lines_add(changed, "", "x_test = 1")
+                    for key in ("reg", "modes", "saves", "needs"):
+                        if len(list_lines(changed, key)) >= 2:
+                            changed = lines_swap(changed, key, 0, 1)
+                    s, r = text_put(folder, changed)
+                    self.assertEqual((s, r.get("unchanged")), (200, False), r)
+                    self.assertEqual(effective_meaning(base, layer), read_meaning(changed))
+                    self.assertEqual(read_meaning(self.text(folder)), read_meaning(changed))
+                    jreq("DELETE", "/api/recipe/%s/layer" % folder)
+                    self.assertEqual(self.text(folder).rstrip("\n"), src.rstrip("\n"))
+        finally:
+            for i in range(len(files)):
+                shutil.rmtree(os.path.join(GAMES, "rt%02d" % i), ignore_errors=True)
+            self.state()
+
+    def test_ini_tool_built(self):
+        """the check is against bare_app's own merge (not only the server's)"""
+        if not os.path.isfile(os.path.join(BARE_APP_SRC, "src", "games", "ini_layer.c")):
+            self.skipTest("no bare_app sources: the server's merge stands in")
+        self.assertIsNotNone(ini_tool())
+
 
 def pe_i386(tag=b""):
     """a file game-install takes for a 32-bit Windows DLL (MZ, PE, machine 0x14c)"""
