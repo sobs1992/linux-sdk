@@ -373,6 +373,39 @@ class Test(unittest.TestCase):
             for p in (os.path.join(run, "state.json"), os.path.join(run, "games.json"), conf):
                 os.remove(p)
 
+    def test_status_recent_only_games(self):
+        """«Последние игры»: only the site's games (the list of "Игры и журналы");
+        a log of a program that is no game (the stress bench's), newer than all,
+        is left out before the five are counted, the games' names as listed"""
+        made, now = [], time.time()
+        try:
+            for i in range(6):
+                f = "recenttest%d" % i
+                d = os.path.join(GAMES, f)
+                os.makedirs(d)
+                made.append(d)
+                with open(os.path.join(d, "wine.ini"), "w") as fh:
+                    fh.write("name = Recent Test %d\nexe = game.exe\n" % i)
+                os.makedirs(os.path.join(LOGS, f))
+                made.append(os.path.join(LOGS, f))
+                touch(os.path.join(LOGS, f, "1.log"), b"log\n")
+                os.utime(os.path.join(LOGS, f, "1.log"), (now + 100 + i, now + 100 + i))
+            for prog in ("benchtest", "bench"):	# programs with logs, no game: the newest of all
+                if os.path.exists(os.path.join(LOGS, prog)):
+                    continue
+                os.makedirs(os.path.join(LOGS, prog))
+                made.append(os.path.join(LOGS, prog))
+                touch(os.path.join(LOGS, prog, "1.log"), b"bench\n")
+                os.utime(os.path.join(LOGS, prog, "1.log"), (now + 200, now + 200))
+            rec = jreq("GET", "/api/status")[1]["recent"]
+            self.assertEqual([(g["id"], g["name"], g["there"]) for g in rec],
+                             [("recenttest%d" % i, "Recent Test %d" % i, True) for i in (5, 4, 3, 2, 1)])
+            listed = {g["id"] for g in jreq("GET", "/api/games")[1]["games"]}
+            self.assertTrue({g["id"] for g in rec} <= listed)
+        finally:
+            for d in reversed(made):
+                shutil.rmtree(d)
+
     def test_static(self):
         s, h, d = req("GET", "/")
         self.assertEqual(s, 200)

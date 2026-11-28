@@ -621,33 +621,19 @@ def ab_state():
 
 
 def recent_games(n=5):
-    """the games launched last (their 1.log, newest first): id, name, time,
-    whether the workshop has it (a game of the card or a built-in one)"""
+    """the games launched last (their 1.log, newest first): only the site's games
+    (game_entries(), the list of "Игры и журналы": a log of a program that is no
+    game, the stress bench's, is left out before the n are counted), each with
+    its name there and a link (there: True)"""
+    known = game_entries()
     out = []
-    try:
-        names = os.listdir(LOGS)
-    except OSError:
-        names = []
-    for g in names:
+    for g in known:
         try:
-            t = os.stat(os.path.join(LOGS, g, "1.log")).st_mtime
+            out.append((os.stat(os.path.join(LOGS, g, "1.log")).st_mtime, g))
         except OSError:
             continue
-        if safe_name(g):
-            out.append((t, g))
     out.sort(reverse=True)
-    st = games_json()
-    known = {x.get("folder"): x.get("name") for x in (st or {}).get("games") or [] if isinstance(x, dict)}
-    built = {gid: name for gid, _, name in BUILT_IN}
-    res = []
-    for t, g in out[:n]:
-        name = built.get(g) or known.get(g)
-        card = os.path.join(GAMES, g)
-        if not name and card_mounted():
-            name = ini_name(os.path.join(card, "wine.ini")) or ini_name(os.path.join(card, "game.ini"))
-        res.append({"id": g, "name": name or g, "time": int(t),
-                    "there": g in built or g in known or (card_mounted() and os.path.isdir(card))})
-    return res
+    return [{"id": g, "name": known[g]["name"], "time": int(t), "there": True} for t, g in out[:n]]
 
 
 # bare_app.conf's sound (ctl_audio.c): the output chosen and each sink's volume
@@ -763,7 +749,10 @@ def logs_of(game):
     return out
 
 
-def games():
+def game_entries():
+    """the site's games (the list of "Игры и журналы"): the card's directories
+    with a wine.ini or game.ini, then the built-in games that have logs or their
+    directory; {id: {id, folder, name, kind}} (no sizes, no logs: cheap)"""
     found = {}
     try:
         names = sorted(os.listdir(GAMES)) if card_mounted() else []
@@ -783,6 +772,11 @@ def games():
         if os.path.isdir(os.path.join(LOGS, gid)) or (card_mounted() and os.path.isdir(os.path.join(GAMES, folder))):
             found[gid] = {"id": gid, "folder": folder if os.path.isdir(os.path.join(GAMES, folder)) else None,
                           "name": name, "kind": "built-in"}
+    return found
+
+
+def games():
+    found = game_entries()
     folders = [g["folder"] for g in found.values() if g["folder"]]
     size_later(folders)
     with SIZES_LOCK:
