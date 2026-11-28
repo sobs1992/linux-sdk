@@ -93,8 +93,8 @@
 
   <section id="page-workshop" class="page" hidden>
     <h1>Мастерская</h1>
-    <p class="hint">Рецепт игры — её настройки для приставки: управление, экран, дополнительные
-      ключи; на вкладке «Файл» — весь рецепт текстом.
+    <p class="hint">Рецепт игры — её настройки для приставки (кнопки, экран, запуск), текстовый
+      файл wine.ini или game.ini. Его правят как текст: рядом справочник всех ключей с примерами.
       Ваши правки лежат отдельно от рецепта (в папке <b>recipes</b> на карте игр) и
       сбрасываются в любой момент. Выберите игру, чтобы править её рецепт или проверить её на
       приставке.</p>
@@ -110,14 +110,12 @@
     <div id="game-edits" class="edits" hidden></div>
     <div id="game-tabs" class="tabs"></div>
     <div id="game-body"></div>
-    <div id="game-bar" class="actions bar">
+    <div id="game-bar" class="actions bar" hidden>
       <button id="game-save">Сохранить</button>
-      <button id="game-revert" class="secondary" hidden>Отменить изменения</button>
-      <button id="game-reset" class="secondary">Сбросить правки</button>
+      <button id="game-revert" class="secondary">Отменить изменения</button>
       <button id="game-adopt" class="secondary" hidden>Перенести управление игрока в рецепт</button>
       <span id="game-note" class="small"></span>
     </div>
-    <datalist id="actions-list"></datalist>
   </section>
 
   <section id="page-saves" class="page" hidden>

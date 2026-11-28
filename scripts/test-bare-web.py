@@ -1905,13 +1905,24 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(jreq("GET", "/api/recipe/..")[0], 400)
         self.assertEqual(jreq("GET", "/api/recipe/.hidden")[0], 400)
 
-    def test_put_only_what_differs(self):
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {
-            "": {"mode": "1024x768", "fps_limit": "30", "name": "Sid Meier's Pirates!",
-                 "modes": ["1280x960"], "Locale": "ru_RU"},
-            "keys": {"select": "esc", "a": "lbutton", "R1": "kp5"},
-            "Labels.RU": {"a": "клик", "f4": "карта мира"}}})
-        self.assertEqual(s, 200, r)
+    def test_layer_put_gone(self):
+        """the PUT of the layer as sections (the forms' of before) is no more: the page edits the text only:
+        404, nothing written"""
+        for body, h in (({"sections": {"": {"mode": "1024x768"}}}, None),
+                        (b"mode = 640x480\n", {"Content-Type": "text/plain"})):
+            if h:
+                s, _, d = req("PUT", "/api/recipe/pirates/layer", body, h)
+            else:
+                s, d = jreq("PUT", "/api/recipe/pirates/layer", body)
+            self.assertEqual(s, 404, d)
+        self.assertFalse(os.path.exists(os.path.join(GAMES, "recipes")))
+        self.assertEqual(BARE_APP.lines, [])
+
+    def test_effective_source(self):
+        """the effective ini: bare_app's file once it merged the layer, else the
+        server's merge by the same rules"""
+        r = set_layer(self, "pirates", {"": {"mode": "1024x768", "fps_limit": "30"}, "keys": {"select": "esc"},
+                                        "labels.ru": {"f4": "карта мира"}})
         self.assertEqual(file_lines(self.layer()), ["mode = 1024x768", "[keys]", "select = esc", "[labels.ru]",
                                                     "f4 = карта мира"])
         self.assertIn("reload pirates", BARE_APP.lines)
@@ -1919,26 +1930,16 @@ class RecipeTest(unittest.TestCase):
                                       "labels.ru": {"f4": "карта мира"}})
         self.assertEqual(r["effective_source"], "bare_app")
         self.assertEqual((r["effective"][""]["mode"], r["base"][""]["mode"]), ("1024x768", "800x600"))
-        self.assertEqual(r["effective"]["keys"]["select"], "esc")
-        self.assertEqual(r["effective"]["labels.ru"]["f4"], "карта мира")
-        # a second PUT replaces the whole layer: only what it says
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"gamma": "1.3"}}})
-        self.assertEqual(s, 200, r)
-        self.assertEqual(file_lines(self.layer()), ["gamma = 1.3"])
-        self.assertEqual(r["effective"][""]["mode"], "800x600")
-        # without bare_app's file of it the server merges by the same rules
         os.remove(os.path.join(ENV["BARE_WEB_RUN"], "ini", "pirates.ini"))
         s, r = jreq("GET", "/api/recipe/pirates")
-        self.assertEqual((r["effective_source"], r["effective"][""]["gamma"]), ("server", "1.3"))
+        self.assertEqual((r["effective_source"], r["effective"][""]["mode"]), ("server", "1024x768"))
 
     def test_games_list_of_the_workshop(self):
         """GET /api/games: the keys of each layer, the game running"""
         def pirates():
             return {g["id"]: g for g in jreq("GET", "/api/games")[1]["games"]}["pirates"]
         self.assertEqual((pirates()["layer_keys"], pirates()["running"]), (0, False))
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {
-            "": {"mode": "1024x768", "modes": ["1280x960", "640x480"]}, "keys": {"select": "esc"}}})
-        self.assertEqual(s, 200, r)
+        set_layer(self, "pirates", {"": {"mode": "1024x768", "modes": ["1280x960", "640x480"]}, "keys": {"select": "esc"}})
         self.assertEqual(pirates()["layer_keys"], 3)	# mode, modes (two lines: one key), select
         with open(os.path.join(ENV["BARE_WEB_RUN"], "state.json"), "w") as f:
             json.dump({"running": "pirates", "pid": 1, "time": int(time.time())}, f)
@@ -1955,56 +1956,8 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(pirates()["layer_keys"], 0)
         self.assertEqual({g["id"]: g for g in jreq("GET", "/api/games")[1]["games"]}["fake"]["layer_keys"], 0)
 
-    def test_empty_value_drops(self):
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {
-            "": {"dlls": "", "args": "", "saves": [], "modes": ["1280x960", "1600x1200"], "esc_delay": ""},
-            "labels": {"x": ""}}})
-        self.assertEqual(s, 200, r)
-        # dlls, saves and the label are the game's: dropped; args is empty in
-        # it and esc_delay not there: nothing to drop
-        self.assertEqual(file_lines(self.layer()), ["dlls =", "saves =", "modes = 1280x960",
-                                                    "modes = 1600x1200", "[labels]", "x ="])
-        eff = r["effective"]
-        self.assertNotIn("dlls", eff[""])
-        self.assertNotIn("saves", eff[""])	# "saves =": no list at all
-        self.assertEqual(eff[""]["modes"], ["1280x960", "1600x1200"])
-        self.assertNotIn("x", eff["labels"])
-        self.assertEqual(eff["labels"]["a"], "click")
-        # a layer the same as the game: no file at all
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"mode": "800x600"}}})
-        self.assertEqual((s, r["lines"], r["layer"]), (200, 0, None))
-        self.assertFalse(os.path.exists(os.path.join(GAMES, "recipes")))
-
-    def test_put_checked(self):
-        for sections, what in (({"": {"mode": "big"}}, "mode"), ({"": {"fps_limit": "500"}}, "fps_limit"),
-                               ({"": {"scale": "zoom"}}, "scale"), ({"keys": {"a": "esc ;x"}}, "комментарий"),
-                               ({"": {"reg": ["noslash=1"]}}, "reg"), ({"": {"mode": ["800x600"]}}, "список"),
-                               ({"": {"bad key": "1"}}, "ключ"), ({"": {"exe": "a\nb"}}, "управляющие")) + \
-                ((({"keys": {"a": "nokey"}}, "клавиша"), ({"keys": {"dpad": "numpad"}}, "dpad"),
-                  ({"keys": {"a": "a+b+c+d+e"}}, "клавиша")) if os.path.isfile(HOST_WINE) else ()):
-            s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": sections})
-            self.assertEqual(s, 400, (sections, r))
-            self.assertIn(what, r["error"])
-        self.assertFalse(os.path.exists(self.layer()))
-        # allowed: an unknown key (a warning), fps_limit none, kp+, ctrl+s, the ini as text
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {
-            "": {"newthing": "1", "fps_limit": "none"}, "keys": {"l1": "kp+", "l2": "ctrl+s", "stick_up": "w"}}})
-        self.assertEqual(s, 200, r)
-        self.assertTrue(any("newthing" in w for w in r["warnings"]), r["warnings"])
-        s, h, d = req("PUT", "/api/recipe/pirates/layer", "mode = 640x480\n[keys]\ny = esc\n".encode(),
-                      {"Content-Type": "text/plain"})
-        self.assertEqual(s, 200, d)
-        self.assertEqual(file_lines(self.layer()), ["mode = 640x480", "[keys]", "y = esc"])
-        s, h, d = req("PUT", "/api/recipe/pirates/layer", b"mode 640x480\n", {"Content-Type": "text/plain"})
-        self.assertEqual(s, 400)
-        # games without a recipe, names
-        self.assertEqual(jreq("PUT", "/api/recipe/homm3/layer", {"sections": {"": {"a": "1"}}})[0], 400)
-        self.assertEqual(jreq("PUT", "/api/recipe/nothere/layer", {"sections": {}})[0], 404)
-        self.assertEqual(jreq("PUT", "/api/recipe/a%2Fb/layer", {"sections": {}})[0], 400)
-        self.assertEqual(jreq("PUT", "/api/recipe/pirates/other", {"sections": {}})[0], 404)
-
     def test_delete(self):
-        jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"mode": "1024x768"}}})
+        set_layer(self, "pirates", {"": {"mode": "1024x768"}})
         self.assertTrue(os.path.exists(os.path.join(ENV["BARE_WEB_RUN"], "ini", "pirates.ini")))
         del BARE_APP.lines[:]
         # a file of someone else's in the game's folder of the recipes stays
@@ -2024,7 +1977,7 @@ class RecipeTest(unittest.TestCase):
     def test_without_fifo(self):
         BARE_APP.stop()
         try:
-            s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"mode": "1024x768"}}})
+            s, r = text_put("pirates", lines_set(jreq("GET", "/api/recipe/pirates")[1]["text"], "", "mode", "1024x768"))
             self.assertEqual((s, r["reloaded"], r["effective_source"]), (200, False, "server"))
             self.assertEqual(r["effective"][""]["mode"], "1024x768")
             s, r = jreq("POST", "/api/recipe/pirates/adopt-controls")
@@ -2034,20 +1987,21 @@ class RecipeTest(unittest.TestCase):
             BARE_APP.start()
 
     def test_base_line_too_long(self):
-        """a line of the game's ini over 1000 bytes: bare_app does not use the
-        layer (ini_layer.c), the server says the game's ini is in effect"""
+        """a line of the game's ini over 1000 bytes (the game's ini changed after
+        the player's edits were saved): bare_app does not use the layer
+        (ini_layer.c), the server says the game's ini is in effect"""
         base = os.path.join(self.pirates, "wine.ini")
         text = open(base).read()
         for n, used in ((1001, False), (1000, True)):
             with self.subTest(n=n):
+                self.setUp()
+                set_layer(self, "pirates", {"": {"mode": "1024x768"}})
                 with open(base, "w") as f:
                     f.write(text + ";" + "x" * (n - 1) + "\n")
                 os.utime(base)
                 eff = os.path.join(ENV["BARE_WEB_RUN"], "ini", "pirates.ini")
                 if os.path.exists(eff):
                     os.remove(eff)
-                s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"mode": "1024x768"}}})
-                self.assertEqual(s, 200, r)
                 s, r = jreq("GET", "/api/recipe/pirates")
                 if used:
                     self.assertEqual((r["effective"][""]["mode"], r["layer_problem"]), ("1024x768", None))
@@ -2058,7 +2012,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_adopt_controls(self):
         conf_before = open(ENV["BARE_WEB_CONF"]).read()
-        jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"": {"mode": "1024x768"}, "keys": {"y": "esc"}}})
+        set_layer(self, "pirates", {"": {"mode": "1024x768"}, "keys": {"y": "esc"}})
         del BARE_APP.lines[:]
         s, r = jreq("POST", "/api/recipe/pirates/adopt-controls")
         self.assertEqual(s, 200, r)
@@ -2097,7 +2051,7 @@ class RecipeTest(unittest.TestCase):
             for mode in ("late", "never", "bad", "stuck"):
                 with self.subTest(mode=mode):
                     self.setUp()
-                    jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"keys": {"y": "esc"}}})
+                    set_layer(self, "pirates", {"keys": {"y": "esc"}})
                     layer, conf = open(self.layer()).read(), open(ENV["BARE_WEB_CONF"]).read()
                     del BARE_APP.lines[:], BARE_APP.taken_back[:]
                     BARE_APP.importing = mode
@@ -2133,7 +2087,7 @@ class RecipeTest(unittest.TestCase):
         # the D-pad as the mouse: its directions are no [keys] buttons then
         with open(ENV["BARE_WEB_CONF"], "w") as f:
             f.write("controls.%s=up=a\n" % PIRATES_KEY)
-        jreq("PUT", "/api/recipe/pirates/layer", {"sections": {"keys": {"dpad": "mouse"}}})
+        set_layer(self, "pirates", {"keys": {"dpad": "mouse"}})
         s, r = jreq("POST", "/api/recipe/pirates/adopt-controls")
         self.assertEqual(s, 409, r)
         self.assertEqual(file_lines(self.layer()), ["[keys]", "dpad = mouse"])
@@ -2143,12 +2097,11 @@ class RecipeTest(unittest.TestCase):
         s, r = jreq("GET", "/api/recipe/fake")
         self.assertEqual((s, r["kind"], r["ini"]), (200, "native", "game.ini"))
         self.assertEqual(r["base"][""]["needs"], ["data.pak"])
-        s, r = jreq("PUT", "/api/recipe/fake/layer", {"sections": {"": {"fps_limit": "30", "filter": "nearest"},
-                                                                  "labels": {"a": "jump"}}})
-        self.assertEqual(s, 200, r)
+        r = set_layer(self, "fake", {"": {"fps_limit": "30", "filter": "nearest"}, "labels": {"a": "jump"}})
         self.assertEqual(file_lines(self.layer("fake", "game.ini")), ["fps_limit = 30", "filter = nearest"])
         self.assertEqual(r["effective"][""]["filter"], "nearest")
-        self.assertEqual(jreq("PUT", "/api/recipe/fake/layer", {"sections": {"": {"filter": "x"}}})[0], 400)
+        s, r = text_put("fake", lines_add(r["text"], "", "scale = x"))
+        self.assertEqual(s, 400, r)
 
     def test_schema(self):
         s, r = jreq("GET", "/api/schema")
@@ -2168,10 +2121,8 @@ class RecipeTest(unittest.TestCase):
 
     def test_export(self):
         """POST export: the zip of a recipe for the SDK (stage 6)"""
-        s, r = jreq("PUT", "/api/recipe/pirates/layer", {"sections": {
-            "": {"mode": "1024x768", "modes": ["1280x960", "1600x1200"], "dlls": ""},
-            "keys": {"select": "esc"}, "labels.ru": {"f4": "карта мира"}, "newsec": {"k": "v"}}})
-        self.assertEqual(s, 200, r)
+        set_layer(self, "pirates", {"": {"mode": "1024x768", "modes": ["1280x960", "1600x1200"], "dlls": ""},
+                                    "keys": {"select": "esc"}, "labels.ru": {"f4": "карта мира"}, "newsec": {"k": "v"}})
         info = {"gameId": "1234567", "name": "Pirates GOG", "playTasks": [
             {"isPrimary": True, "path": "Pirates!.exe", "type": "FileTask"}]}
         for n, data in (("goggame-1234567.info", json.dumps(info).encode()), ("cover.png", b"\x89PNG-cover"),
@@ -2400,6 +2351,36 @@ def text_put(folder, text, ctype="text/plain; charset=utf-8"):
     return s, json.loads(d)
 
 
+def set_layer(test, folder, sections):
+    """a layer made as the page makes it, through the recipe's text: each key of
+    sections ({section: {key: value}}) given that value (a list: its lines; ""
+    or []: its lines gone), saved by PUT text; the answer"""
+    text = jreq("GET", "/api/recipe/" + folder)[1]["text"]
+    for sec, keys in sections.items():
+        for key, v in keys.items():
+            if isinstance(v, list) or v == "":
+                text = lines_drop(text, sec, key)
+                for x in v if isinstance(v, list) else []:
+                    text = lines_add(text, sec, "%s = %s" % (key, x))
+            elif any(_is_key(l.strip(), key) for l in _section_lines(text, sec)):
+                text = lines_set(text, sec, key, v)
+            else:
+                text = lines_add(text, sec, "%s = %s" % (key, v))
+    s, r = text_put(folder, text)
+    test.assertEqual((s, r.get("unchanged")), (200, False), r)
+    return r
+
+
+def _section_lines(text, sec):
+    out, cur = [], ""
+    for l in text.split("\n"):
+        if l.strip().startswith("["):
+            cur = _sec_of(l.strip())
+        elif cur == sec:
+            out.append(l)
+    return out
+
+
 def _sec_of(t):
     return t[1:t.find("]")].strip().lower() if "]" in t else t[1:].strip().lower()
 
@@ -2544,13 +2525,13 @@ class TextTest(unittest.TestCase):
 
     def saved_as_text(self, folder, text):
         """after a save: what bare_app makes of it (ini_layer.c), the page anew,
-        the forms' data, the export: all of them what the text says"""
+        its sections ("Мои правки"), the export: all of them what the text says"""
         ini = "wine.ini" if folder == "txt" else "game.ini"
         want = read_meaning(text)
         self.assertEqual(effective_meaning(self.base(folder), self.layer(folder, ini)), want)
         s, r = jreq("GET", "/api/recipe/" + folder)
         self.assertEqual(read_meaning(r["text"]), want)	# read again: the same
-        # the forms: the layer they edit is the file's; the effective ini the server shows
+        # "Мои правки": the layer the page shows is the file's; the effective ini the server shows
         lay = self.layer(folder, ini)
         if os.path.exists(lay):
             with open(lay, encoding="utf-8") as f:
@@ -2614,8 +2595,20 @@ class TextTest(unittest.TestCase):
         ("empty text", lambda t: "", (400, None, "пуст")),
         ("comments only", lambda t: "; nothing\n\n", (400, None, "пуст")),
     ]
+    # the values' checks (value_problem(): what the forms checked before the text did)
+    EDITS += [
+        ("fps_limit too big", lambda t: lines_set(t, "", "fps_limit", "500"), (400, "fps_limit = 500", "fps_limit")),
+        ("scale not one of its values", lambda t: lines_set(t, "", "scale", "zoom"), (400, "scale = zoom", "scale")),
+        ("reg without KEY\\NAME", lambda t: lines_add(t, "", "reg = noslash=1"), (400, "reg = noslash=1", "reg")),
+        ("fps_limit none", lambda t: lines_set(t, "", "fps_limit", "none"), "ok"),
+        ("[keys] kp+ and ctrl+s", lambda t: lines_set(lines_set(t, "keys", "l1", "kp+"), "keys", "f2", "ctrl+s"), "ok"),
+    ]
     if os.path.isfile(HOST_WINE):	# the actions of [keys] are bare_app_wine's (--actions)
-        EDITS.append(("not a key", lambda t: lines_set(t, "keys", "a", "nokey"), (400, "a = nokey", "клавиша")))
+        EDITS += [
+            ("not a key", lambda t: lines_set(t, "keys", "a", "nokey"), (400, "a = nokey", "клавиша")),
+            ("dpad not a mode of it", lambda t: lines_set(t, "keys", "dpad", "numpad"), (400, "dpad = numpad", "dpad")),
+            ("five keys together", lambda t: lines_set(t, "keys", "a", "a+b+c+d+e"), (400, "a = a+b+c+d+e", "клавиша")),
+        ]
 
     # the layer before: none, changes (one key only the layer has), drops
     LAYERS = {
@@ -2631,8 +2624,7 @@ class TextTest(unittest.TestCase):
                 with self.subTest(layer=lname, edit=name):
                     self.setUp()
                     if lay:
-                        s, r = jreq("PUT", "/api/recipe/txt/layer", {"sections": lay})
-                        self.assertEqual(s, 200, r)
+                        set_layer(self, "txt", lay)
                     before = self.layer_state()
                     try:
                         text = change(self.text())
@@ -2681,7 +2673,7 @@ class TextTest(unittest.TestCase):
 
     def test_layer_only_key_dropped(self):
         """a key only the layer had, gone from the text: gone from the layer"""
-        jreq("PUT", "/api/recipe/txt/layer", {"sections": self.LAYERS["changes"]})
+        set_layer(self, "txt", self.LAYERS["changes"])
         text = lines_drop(lines_drop(self.text(), "", "gamma"), "labels.ru", "select")
         self.assertNotIn(("", "gamma"), read_meaning(text))
         s, r = text_put("txt", text)
@@ -2737,7 +2729,7 @@ class TextTest(unittest.TestCase):
         self.assertIsNone(self.layer_state())
 
     def test_while_the_game_runs(self):
-        """as the forms: saved, in effect from the next start"""
+        """saved, in effect from the next start"""
         self.state(running={"folder": "txt", "key": "00007e47", "pid": os.getpid()})
         text = lines_set(self.text(), "", "mode", "1024x768")
         s, r = text_put("txt", text)
@@ -2831,7 +2823,7 @@ class TextTest(unittest.TestCase):
                     jreq("DELETE", "/api/recipe/%s/layer" % folder)
                     self.assertEqual(self.text(folder).rstrip("\n"), src.rstrip("\n"))
                     # a key of [env] spelled otherwise: the game gets that name, the
-                    # text read back saved as it is changes nothing, the forms keep it
+                    # text read back saved as it is changes nothing
                     envs = [k for s_, k, _ in ents if s_.lower() == "env"]
                     if envs:
                         k0 = envs[0]
@@ -2844,8 +2836,6 @@ class TextTest(unittest.TestCase):
                         self.assertIn(("env", k1), effective_meaning(base, layer))
                         s, r = text_put(folder, self.text(folder))
                         self.assertEqual((s, r.get("unchanged")), (200, True), r)
-                        s, r = self.forms_put(folder, lambda e: None)
-                        self.assertEqual(s, 200, r)
                         self.assertEqual(effective_meaning(base, layer), read_meaning(renamed))
                         jreq("DELETE", "/api/recipe/%s/layer" % folder)
         finally:
@@ -2861,14 +2851,11 @@ class TextTest(unittest.TestCase):
 
     def put_v(self, what, folder, body, v):
         """a change of the layer from a page that read version v: "text" (the
-        whole text), "forms" (sections), "reset" (DELETE)"""
+        whole text), "reset" (DELETE)"""
         h = {"X-Layer-Version": v}
         if what == "text":
             h["Content-Type"] = "text/plain; charset=utf-8"
             s, _, d = req("PUT", "/api/recipe/%s/text" % folder, body.encode(), h)
-        elif what == "forms":
-            h["Content-Type"] = "application/json"
-            s, _, d = req("PUT", "/api/recipe/%s/layer" % folder, json.dumps({"sections": body}).encode(), h)
         else:
             s, _, d = req("DELETE", "/api/recipe/%s/layer" % folder, None, h)
         return s, json.loads(d)
@@ -2879,20 +2866,17 @@ class TextTest(unittest.TestCase):
         the same request again with the version of now goes through"""
         cases = [
             # (the page's save, what another page saved meanwhile)
-            ("text", "forms"), ("forms", "text"), ("forms", "forms"), ("text", "text"), ("reset", "forms"),
-            ("text", "reset"),
+            ("text", "text"), ("reset", "text"), ("text", "reset"), ("reset", "reset"),
         ]
         for mine, theirs in cases:
             with self.subTest(mine=mine, theirs=theirs):
                 self.setUp()
                 if theirs == "reset":	# a layer there to reset
-                    self.assertEqual(jreq("PUT", "/api/recipe/txt/layer", {"sections": {"": {"gamma": "1.2"}}})[0], 200)
+                    set_layer(self, "txt", {"": {"gamma": "1.2"}})
                 v0 = self.version()
                 text0 = self.text()
                 # the other page: its change saved
-                if theirs == "forms":
-                    s, r = self.put_v("forms", "txt", {"": {"scale": "fill"}}, v0)
-                elif theirs == "text":
+                if theirs == "text":
                     s, r = self.put_v("text", "txt", lines_set(text0, "", "locale", "en_US"), v0)
                 else:
                     s, r = self.put_v("reset", "txt", None, v0)
@@ -2902,8 +2886,7 @@ class TextTest(unittest.TestCase):
                 with open(self.layer(), "rb") if os.path.exists(self.layer()) else io.BytesIO(b"") as f:
                     theirs_layer = f.read()
                 # this page, from what it read before: refused, nothing written
-                body = {"text": lines_set(text0, "", "mode", "1024x768"), "forms": {"": {"modes": ["1600x1200"]}},
-                        "reset": None}[mine]
+                body = {"text": lines_set(text0, "", "mode", "1024x768"), "reset": None}[mine]
                 del BARE_APP.lines[:]
                 s, r = self.put_v(mine, "txt", body, v0)
                 self.assertEqual((s, r.get("code")), (409, "changed"), r)
@@ -2915,21 +2898,21 @@ class TextTest(unittest.TestCase):
                 # again with the version of now ("save over it"): through
                 s, r = self.put_v(mine, "txt", body, v1)
                 self.assertEqual(s, 200, r)
-        # the reviewer's steps: the text read, the forms elsewhere scale = fill, the
+        # the reviewer's steps: the text read, another page's text scale = fill, the
         # old text with modes saved: 409, scale = fill kept
         self.setUp()
         v0, text0 = self.version(), self.text()
-        self.assertEqual(self.put_v("forms", "txt", {"": {"scale": "fill"}}, v0)[0], 200)
+        self.assertEqual(self.put_v("text", "txt", lines_set(text0, "", "scale", "fill"), v0)[0], 200)
         s, r = self.put_v("text", "txt", lines_add(text0, "", "modes = 1920x1080"), v0)
         self.assertEqual(s, 409, r)
         self.assertEqual(effective_meaning(self.base(), self.layer())[("", "scale")], "fill")
         # no version at all: 428
-        for what, body in (("text", text0), ("forms", {"": {"gamma": "1.1"}}), ("reset", None)):
+        for what, body in (("text", text0), ("reset", None)):
             self.assertEqual(self.put_v(what, "txt", body, "")[0], 428, what)
 
     def test_env_spelling(self):
         """[env] of a game.ini: the variable is the key as spelled (native.c);
-        the game gets exactly what the text says, the forms keep the spelling"""
+        the game gets exactly what the text says"""
         with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
             f.write("[env]\nSE1_DATA_DIR = {dir}\nPAN_MESA_DEBUG = linear\n")
         lay = self.layer("txtn", "game.ini")
@@ -2959,15 +2942,13 @@ class TextTest(unittest.TestCase):
         with open(os.path.join(self.ndir, "game.ini"), "a", encoding="utf-8") as f:
             f.write("[env]\nSE1_DATA_DIR = {dir}\n")
         self.assertEqual(text_put("txtn", self.text("txtn"))[1].get("unchanged"), True)
-        # the forms (sections in lower case) keep the spelling: of the game's key,
-        # and of one only the layer has (added by the text)
+        # a variable only the layer has (added by the text), changed by the text again: its spelling kept
         s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))
         self.assertEqual(s, 200, r)
-        s, r = jreq("PUT", "/api/recipe/txtn/layer", {"sections": {
-            "env": {"se1_data_dir": "/x", "sdl_render_driver": "opengles2"}}})
+        s, r = text_put("txtn", lines_set(self.text("txtn"), "env", "sdl_render_driver", "opengles2").replace(
+            "sdl_render_driver = opengles2", "SDL_RENDER_DRIVER = opengles2"))
         self.assertEqual(s, 200, r)
         got = effective_meaning(self.base("txtn"), lay)
-        self.assertEqual(got[("env", "SE1_DATA_DIR")], "/x")
         self.assertEqual(got[("env", "SDL_RENDER_DRIVER")], "opengles2")
         self.assertNotIn(("env", "sdl_render_driver"), got)
 
@@ -3008,14 +2989,6 @@ class TextTest(unittest.TestCase):
 
     # ---- review 2: a key of [env] the text spelled otherwise than the game's ini
 
-    def forms_put(self, folder, change):
-        """the forms' save as the page makes it: the layer it read (GET's
-        "layer", keys as the server shows them), changed by change(edits)"""
-        s, r = jreq("GET", "/api/recipe/" + folder)
-        edits = json.loads(json.dumps(r["layer"] or {}))
-        change(edits)
-        return jreq("PUT", "/api/recipe/%s/layer" % folder, {"sections": edits})
-
     def test_env_respelled(self):
         """the game's SDL_BAREAPP_GL_ASYNC written Sdl_bareapp_gl_async in the text,
         saved: the game gets Sdl_…; then whatever comes next keeps that name
@@ -3038,14 +3011,14 @@ class TextTest(unittest.TestCase):
             return {k: v for (s_, k), v in effective_meaning(self.base("txtn"), lay).items() if s_ == "env"}
 
         renamed = {"Sdl_bareapp_gl_async": "1", "PAN_MESA_DEBUG": "linear"}
-        # read again: the text, the forms' data, "Мои правки" (the layer) say Sdl_…
+        # read again: the text, the sections, "Мои правки" (the layer) say Sdl_…
         start()
         s, r = jreq("GET", "/api/recipe/txtn")
         self.assertIn("\nSdl_bareapp_gl_async = 1\n", r["text"])
         self.assertNotIn("SDL_BAREAPP_GL_ASYNC", r["text"])
         self.assertEqual(r["effective"]["env"], renamed)
         self.assertEqual(r["layer"], {"env": {"Sdl_bareapp_gl_async": "1"}})
-        self.assertIn("Sdl_bareapp_gl_async", r["base"]["env"])	# the forms compare it under one name
+        self.assertIn("Sdl_bareapp_gl_async", r["base"]["env"])	# "Мои правки" compares it under one name
         self.assertEqual(read_meaning(r["text"]), effective_meaning(self.base("txtn"), lay))
         # that text saved as it is: nothing changes, nothing written
         before = open(lay, "rb").read()
@@ -3058,32 +3031,6 @@ class TextTest(unittest.TestCase):
         s, r = text_put("txtn", lines_set(self.text("txtn"), "", "fps_limit", "30"))
         self.assertEqual(s, 200, r)
         self.assertEqual(game_gets(), renamed)
-        # another change by the forms: the name stays
-        start()
-        s, r = self.forms_put("txtn", lambda e: e.setdefault("", {}).update(fps_limit="30"))
-        self.assertEqual(s, 200, r)
-        self.assertEqual(game_gets(), renamed)
-        self.assertEqual(effective_meaning(self.base("txtn"), lay)[("", "fps_limit")], "30")
-        # the forms change its value: the name stays, the value is the new one
-        start()
-        s, r = self.forms_put("txtn", lambda e: e["env"].update(Sdl_bareapp_gl_async="0"))
-        self.assertEqual(s, 200, r)
-        self.assertEqual(game_gets(), {"Sdl_bareapp_gl_async": "0", "PAN_MESA_DEBUG": "linear"})
-        # the forms drop it from their edits («вернуть значение рецепта»): the game's again
-        start()
-        s, r = self.forms_put("txtn", lambda e: e["env"].pop("Sdl_bareapp_gl_async"))
-        self.assertEqual(s, 200, r)
-        self.assertEqual(game_gets(), {"SDL_BAREAPP_GL_ASYNC": "1", "PAN_MESA_DEBUG": "linear"})
-        # the forms take a key away («удалить ключ»: an empty value): the game has it no more,
-        # the renamed one and one of the game's own spelling alike
-        start()
-        s, r = self.forms_put("txtn", lambda e: e["env"].update(Sdl_bareapp_gl_async=""))
-        self.assertEqual(s, 200, r)
-        self.assertEqual(game_gets(), {"PAN_MESA_DEBUG": "linear"})
-        start()
-        s, r = self.forms_put("txtn", lambda e: e["env"].update(PAN_MESA_DEBUG=""))
-        self.assertEqual(s, 200, r)
-        self.assertEqual(game_gets(), {"Sdl_bareapp_gl_async": "1"})
         # the export: its game.ini says Sdl_…
         start()
         s, h, d = req("POST", "/api/recipe/txtn/export")
@@ -3112,11 +3059,11 @@ class TextTest(unittest.TestCase):
         self.assertEqual(s, 200, d)
         r = jreq("GET", "/api/recipe/txt")[1]
         self.assertEqual(r["last_applied"], {"id": "t1-abc", "layer_version": r["layer_version"]})
-        # a change without an id (or a refused one) leaves it as it was; the forms' and the reset's are kept too
+        # a change without an id (or a refused one) leaves it as it was; the next one's and the reset's are kept too
         self.assertEqual(text_put("txt", "not ini")[0], 400)
         self.assertEqual(jreq("GET", "/api/recipe/txt")[1]["last_applied"]["id"], "t1-abc")
-        s, _, d = req("PUT", "/api/recipe/txt/layer", json.dumps({"sections": {"": {"gamma": "1.2"}}}).encode(),
-                      {"Content-Type": "application/json", "X-Layer-Version": r["layer_version"], "X-Request-Id": "t2"})
+        s, _, d = req("PUT", "/api/recipe/txt/text", lines_add(self.text(), "", "gamma = 1.2").encode(),
+                      {"Content-Type": "text/plain", "X-Layer-Version": r["layer_version"], "X-Request-Id": "t2"})
         self.assertEqual(s, 200, d)
         r = jreq("GET", "/api/recipe/txt")[1]
         self.assertEqual(r["last_applied"], {"id": "t2", "layer_version": r["layer_version"]})
@@ -3128,6 +3075,28 @@ class TextTest(unittest.TestCase):
                       {"Content-Type": "text/plain", "X-Layer-Version": "none", "X-Request-Id": "bad id!"})
         self.assertEqual(s, 200, d)	# unchanged; an id not of the form taken for none
         self.assertEqual(jreq("GET", "/api/recipe/txt")[1]["last_applied"]["id"], "t3")
+
+    def test_hint_no_more(self):
+        """hint and hint.ru (the start's hint, gone from bare_app): a recipe that still
+        has them is taken as it is, silently; one that adds or changes them is saved
+        with one soft warning each («больше не используется»), no error"""
+        base = self.text()
+        self.assertIn("\nhint = ", base)	# bare_app's wine.ini still has them
+        s, r = text_put("txt", base)
+        self.assertEqual((s, r.get("unchanged"), r["warnings"]), (200, True, []), r)
+        t = lines_set(lines_set(base, "", "hint", "A  jump"), "", "hint.ru", "A  прыжок")
+        s, r = text_put("txt", t)
+        self.assertEqual((s, r.get("unchanged")), (200, False), r)
+        self.assertEqual(sorted(w["text"].split(":")[0] for w in r["warnings"]), ["hint", "hint.ru"], r["warnings"])
+        self.assertTrue(all("больше не используется" in w["text"] and w["line"] for w in r["warnings"]), r["warnings"])
+        self.assertFalse(any("нет в схеме" in w["text"] for w in r["warnings"]), r["warnings"])
+        # added to a game.ini that has none; dropped from one that has them
+        s, r = text_put("txtn", lines_add(self.text("txtn"), "", "hint = A  jump"))
+        self.assertEqual(s, 200, r)
+        self.assertTrue(any("больше не используется" in w["text"] for w in r["warnings"]), r["warnings"])
+        s, r = text_put("txt", lines_drop(lines_drop(base, "", "hint"), "", "hint.ru"))
+        self.assertEqual((s, r["warnings"]), (200, []), r)
+        self.assertEqual(file_lines(self.layer()), ["hint =", "hint.ru ="])
 
     def test_unknown_key_named_as_written(self):
         """the warning of a key the schema does not know names it as the text does"""
@@ -3203,6 +3172,185 @@ class PageTest(unittest.TestCase):
                     self.assertTrue(k.get("ask"))
                 else:
                     self.assertEqual(k, want)
+
+    def recipe_js(self, prog, data):
+        """the recipe's text rules of app.js (RECIPE-TEXT-BEGIN..END) run in node on data (D)"""
+        js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
+        part = js[js.index("// RECIPE-TEXT-BEGIN"):js.index("// RECIPE-TEXT-END")]
+        js_file = os.path.join(TOP, "recipe-test.js")	# (a file: the data too long for an argument)
+        with open(js_file, "w", encoding="utf-8") as f:
+            f.write(part + "\nconst D = %s;\nconsole.log(JSON.stringify(%s));\n" % (json.dumps(data), prog))
+        r = subprocess.run(["node", js_file], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def wine_text(self):
+        with open(os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini"), encoding="utf-8") as f:
+            return f.read()
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_key_put(self):
+        """«Вставить строку» (keyPut): the key given its value where the text has
+        it, else a new line in its section (the section made where there is none),
+        a list's one more line; what the readers make of the new text (the
+        server's parser, as ini.c) is the old meaning with that one change"""
+        pir = self.wine_text()
+        at = pir.index("\n[keys]")
+        txt = pir[:at] + "\n" + TEXT_EXTRA + pir[at:]
+        with open(os.path.join(SDK, "games", "doom3", "overlay", "game.ini"), encoding="utf-8") as f:
+            doom3 = f.read()
+        native = "; a game\nname = N\nexe = n\n[labels]\na = jump\n"
+        cases = [	# (name, text, section, key, value, add, where: the section the line must be in)
+            ("[keys] absent key", pir, "keys", "up", "w", False),
+            ("[labels.ru] absent key", pir, "labels.ru", "x", "меню", False),
+            ("[keys] key there: its value", pir, "keys", "a", "esc", False),
+            ("top absent key", pir, "", "cursor", "hidden", False),
+            ("absent section", pir, "newsec", "k", "v", False),
+            ("list absent", pir, "", "reg", "HKLM\\Software\\X\\Y=1", True),
+            ("list there: one more line", txt, "", "reg", "HKLM\\Software\\Test\\Four=4", True),
+            ("list there, not add: its first line", txt, "", "modes", "1920x1080", False),
+            ("[env] absent section (game.ini)", native, "env", "SDL_BAREAPP_GL_ASYNC", "1", False),
+            ("[env] there (game.ini)", doom3, "env", "PAN_MESA_DEBUG", "linear", False),
+            ("[env] key there in another case", doom3, "env", "sdl_bareapp_gl_async", "0", False),
+            ("empty text", "", "", "name", "x", False),
+            ("top: no key, a section first", "[keys]\na = esc\n", "", "mode", "800x600", False),
+            ("top: comments only", "; c\n\n[keys]\na = b\n", "", "mode", "800x600", False),
+            ("no last newline, new section", "name = a\nexe = b", "keys", "a", "esc", False),
+            ("section twice: the last one", "name = a\n[keys]\na = b\n[labels]\na = x\n[keys]\nb = c\n", "keys", "x", "y", False),
+            ("key in another case", "MODE = 640x480\n", "", "mode", "800x600", False),
+            ("section in another case", "name = a\n[Labels.RU]\na = б\n", "labels.ru", "b", "в", False),
+            ("an empty value", pir, "labels", "x", "", False),
+        ]
+        got = self.recipe_js("D.map(c => keyPut(c[1], c[2], c[3], c[4], c[5]))", cases)
+        for (name, text, sec, key, value, add), r in zip(cases, got):
+            with self.subTest(name):
+                new = r["text"]
+                self.assertEqual(new[r["from"]:r["to"]], value)
+                self.assertEqual(new.split("\n")[r["n"] - 1], key + " = " + value)
+                old_m, new_m = meaning(bw.ini_parse(text)), meaning(bw.ini_parse(new))
+                k = (sec.lower(), key if sec.lower() == "env" else key.lower())
+                want = dict(old_m)
+                if add:
+                    want[k] = want.get(k, ()) + (value,)
+                elif sec == "" and key in ("reg", "modes", "saves", "needs"):
+                    vals = list(old_m.get(k, ()))
+                    want[k] = tuple([value] + vals[1:]) if vals else (value,)
+                elif sec.lower() == "env":	# ini.c's keys in any case: the new spelling, the old line's gone
+                    for o in [x for x in want if x[0] == "env" and x[1].lower() == key.lower()]:
+                        del want[o]
+                    want[k] = value
+                else:
+                    want[k] = value
+                if value == "" and not add:	# (an empty value: a line the readers take as an empty key)
+                    want[k] = ""
+                self.assertEqual(new_m, want, new)
+                # every other line kept, in order
+                ol, nl = text.split("\n"), new.split("\n")
+                changed = [i for i in range(min(len(ol), len(nl))) if ol[i] != nl[i]]
+                if len(nl) == len(ol):	# a line given its value
+                    self.assertEqual(len(changed), 1, new)
+                else:
+                    rest = nl[:r["n"] - 1] + nl[r["n"]:]
+                    if sec and not any(l.strip().lower() == "[%s]" % sec.lower() for l in ol):	# its section made
+                        self.assertEqual(nl[r["n"] - 2], "[%s]" % sec.lower(), new)
+                        rest = nl[:r["n"] - 2] + nl[r["n"]:]
+                    self.assertEqual([l for l in rest if l.strip()], [l for l in ol if l.strip()], new)
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_help_at_cursor(self):
+        """the help by the editor: the line of the cursor (lineOf/textLines) and its
+        key and section as ini.c reads them"""
+        text = "; top\nname = Game\n\n[Keys]\n  A = esc ; back\nnot a line\n[labels.ru]\na = клик\n"
+        ls = text.split("\n")
+        def pos(n, col=0):
+            return sum(len(l) + 1 for l in ls[:n - 1]) + col
+        cases = [pos(1), pos(2, 3), pos(3), pos(4, 2), pos(5), pos(5, len(ls[4])), pos(6, 1), pos(8, 4), len(text)]
+        got = self.recipe_js("D.map(p => { const l = lineOf(textLines(%s), p); return [l.n, l.kind, l.sec, l.name || null, "
+                             "l.value === undefined ? null : l.value]; })" % json.dumps(text), cases)
+        self.assertEqual(got, [[1, "comment", "", None, None], [2, "key", "", "name", "Game"], [3, "blank", "", None, None],
+                               [4, "section", "keys", "Keys", None], [5, "key", "keys", "A", "esc"],
+                               [5, "key", "keys", "A", "esc"], [6, "bad", "keys", None, None],
+                               [8, "key", "labels.ru", "a", "клик"], [9, "blank", "labels.ru", None, None]])
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_env_preset_put(self):
+        """an env preset added to the env line: its variables of the same names replaced, the others kept"""
+        text = self.wine_text()
+        cases = ["WINEBARE_FPS=1", "BOX64_DYNAREC_BIGBLOCK=0", "WINE_FAST_MUTEX=1"]
+        got = self.recipe_js("D.map(v => envPut(%s, v).text)" % json.dumps(text), cases)
+        old = bw.ini_sections(bw.ini_parse(text))[""]["env"].split()
+        for v, new in zip(cases, got):
+            with self.subTest(v):
+                env = bw.ini_sections(bw.ini_parse(new))[""]["env"].split()
+                name = v.split("=")[0]
+                self.assertEqual(env, [x for x in old if x.split("=")[0] != name] + [v])
+        got = self.recipe_js("envPut('name = a\\n[keys]\\na = b\\n', 'WINEBARE_FPS=1').text", None)
+        self.assertEqual(bw.ini_sections(bw.ini_parse(got))[""]["env"], "WINEBARE_FPS=1")
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_guide_complete(self):
+        """the guide «Как редактировать рецепт» has every key of schema.json with its
+        hint (wine.ini and game.ini), every env preset, every button's name and
+        note; each line it writes is one the server takes"""
+        with open(os.path.join(STATIC, "schema.json"), encoding="utf-8") as f:
+            schema = json.load(f)
+        acts, defs = bw.wine_tables()
+        schema["actions"], schema["start_select"] = acts, False
+        for kind, lst in (("wine", schema["wine"]), ("native", schema["game"])):
+            with self.subTest(kind):
+                r = {"defaults": bw.defaults_of(kind), "base": {},
+                     "player_controls": {"value": "a=b,x=-", "pairs": [{"from": "a", "to": "b"}, {"from": "x", "to": "-"}]}}
+                groups = self.recipe_js("guideModel(D[0], D[1], D[2])", [schema, kind, r])
+                entries = {e["id"]: e for g in groups for e in g["entries"]}
+                for e in lst:
+                    ent = entries.get(e["section"] + "/" + e["key"])
+                    self.assertIsNotNone(ent, e)
+                    self.assertEqual(ent["hint"], e["hint"])
+                    self.assertTrue(ent["line"].startswith(e["key"] + " = "), ent)
+                    if not e.get("hidden"):
+                        self.assertTrue(ent["value"], ent)
+                        prob, _ = bw.value_problem(kind, e["section"], e["key"], ent["value"])
+                        self.assertIsNone(prob, (ent["line"], prob))
+                self.assertEqual(len([x for x in entries.values() if not x.get("any")]), len(lst))
+                words = " ".join(w for g in groups for w in g["words"])
+                if kind == "wine":
+                    env = [g for g in groups if g["id"] == "env"][0]
+                    self.assertEqual(env["presets"], schema["env_presets"])
+                    for c in schema["controls"]:
+                        ent = entries["keys/" + c["key"]]
+                        self.assertEqual(ent["button"], c["ru"])
+                        if c.get("note"):
+                            self.assertEqual(ent["note"], c["note"])
+                    self.assertEqual(entries["keys/a"]["player"], "как B")
+                    self.assertEqual(entries["keys/x"]["player"], "ничего")
+                    self.assertIn("a=b,x=-", words)	# the player's own buttons, said once
+                    if acts:
+                        names = {a["name"] for a in acts}
+                        listed = {n.split(" (")[0] for g in groups for _, ns in g.get("actions") or [] for n in ns}
+                        self.assertEqual(listed, names)
+                        self.assertEqual(entries["keys/l1"]["def"], "pgup")
+                else:
+                    self.assertTrue(any(e.get("any") and e["sec"] == "env" for e in entries.values()))
+                # the examples: each line one the server takes
+                ex = self.recipe_js("guideExamples(D)", kind)
+                self.assertTrue(6 <= len(ex) <= 8, len(ex))
+                for x in ex:
+                    for s, k, v in x["lines"]:
+                        self.assertIsNone(bw.value_problem(kind, s, k, v)[0], (s, k, v))
+                    if x.get("env"):
+                        self.assertIsNone(bw.value_problem(kind, "", "env", x["env"])[0])
+
+    def test_no_forms_left(self):
+        """the forms are gone: no word of their tabs, their saves or their windows
+        in the page, the schema or the server"""
+        for f in (os.path.join(STATIC, "app.js"), os.path.join(STATIC, "index.html"), os.path.join(STATIC, "schema.json"),
+                  BARE_WEB):
+            with open(f, encoding="utf-8") as fh:
+                text = fh.read()
+            for words in ("правки форм", "правок форм", "Сохранить текст", "«Файл»", "«Экран»",
+                          "«Дополнительно»", "formsDirty", "saveForms", '"tab":', "Собрать подсказку"):
+                self.assertNotIn(words, text, (f, words))
+            self.assertIsNone(re.search(r"вкладк\w* «?(Управление|Экран|Дополнительно|Файл)", text), f)
 
     def test_install_page_one_field(self):
         html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()

@@ -228,6 +228,7 @@ async function show() {
   // #part, or #game/FOLDER: a game's page
   const [name, ...rest] = (location.hash || "#status").slice(1).split("/");
   const p = pages[name] ? name : "status";
+  document.body.dataset.page = p;	// (the recipe's page: wider, its guide beside the editor)
   $$(".page").forEach(s => { s.hidden = s.id !== "page-" + p; });
   $$("nav a").forEach(a => {
     const on = a.getAttribute("href") === "#" + (p === "game" ? "workshop" : p);
@@ -869,370 +870,579 @@ pages.workshop = workshopPage;
 
 // ---- the workshop: a game's recipe and the check of it (#game/FOLDER) ----------
 
-const W = { folder: null, r: null, schema: null, edits: {}, tab: "controls", hintTouched: false, stop: [] };
-const LISTS = ["reg", "modes", "saves", "needs"];
-const TABS = { controls: "Управление", screen: "Экран", fine: "Дополнительно", file: "Файл", check: "Проверка",
-  export: "Экспорт" };
-const GROUPS = { key: "клавиша", mouse: "мышь", pad: "геймпад", special: "особое" };
+// A recipe is edited as its text only (the «Рецепт» tab: wine.ini or game.ini),
+// with the guide «Как редактировать рецепт» beside it. W.r: the recipe as the
+// device has it (GET /api/recipe); W.text: the text in the editor (null: as
+// saved, W.r.text); W.textErrors: the lines the server refused [{line, text,
+// key}]; W.pick: the key the help shows while the cursor is not on it (picked
+// in the guide, in "Мои правки" or by an error) {sec, key}, null: the cursor's.
+const W = { folder: null, r: null, schema: null, tab: "recipe", text: null, stop: [] };
+const TABS = { recipe: "Рецепт", check: "Проверка", export: "Экспорт" };
 
-function isList(sec, key) { return sec === "" && LISTS.includes(key); }
-function clone(o) { return JSON.parse(JSON.stringify(o || {})); }
-
-// a value of the ini as it is in the game's recipe, in its layer (the edits), after both
-function baseVal(sec, key) { const s = (W.r.base || {})[sec]; return s ? s[key] : undefined; }
-function editVal(sec, key) { const s = W.edits[sec]; return s ? s[key] : undefined; }
-function defVal(sec, key) { const s = (W.r.defaults || {})[sec]; return s ? s[key] : undefined; }
-function curVal(sec, key) {
-  const e = editVal(sec, key);
-  if (e === undefined) return baseVal(sec, key);
-  if (e === "" || (Array.isArray(e) && !e.length)) return undefined;
-  return e;
-}
-function setEdit(sec, key, v) {
-  if (v === undefined) {
-    if (W.edits[sec]) { delete W.edits[sec][key]; if (!Object.keys(W.edits[sec]).length) delete W.edits[sec]; }
-  } else (W.edits[sec] = W.edits[sec] || {})[key] = v;
-  note();
-  renderEdits();
-}
-function savedVal(sec, key) { const s = (W.r.layer || {})[sec]; return s ? s[key] : undefined; }
-function sameVal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
-
-// the tab a key is edited on (renderTab() of it)
-function tabOf(sec, key) {
-  if (W.r.kind !== "wine") return "fine";
-  if (SCREEN_KEYS.some(([s, k]) => s === sec && k === key)) return "screen";
-  const e = schemaOf(sec, key);
-  if (e) return e.tab === "controls" ? "controls" : "fine";
-  return "fine";
-}
-
-// its tab opened, its field focused (its block of "Дополнительно" opened, the search there cleared)
-async function focusKey(sec, key) {
-  if (!(await leaveTab())) return;
-  W.tab = tabOf(sec, key);
-  if (W.tab === "fine") { W.fineQuery = ""; W.fineOnly = false; (W.fineOpen = W.fineOpen || {})[blockOf(sec, key)] = true; }
-  renderTab();
-  const el = $$("#game-body .edit").find(x => x.dataset.key === sec + "/" + key);
-  if (!el) {
-    const e = schemaOf(sec, key);
-    return banner("Поле " + (sec ? "[" + sec + "] " : "") + key + " сейчас не показывается" +
-      (e && (e.tab === "controls" || W.r.kind === "native") ? " (оно зависит от других ключей, например крестовины или стика)." : "."));
-  }
-  const d = el.closest("details");
-  if (d) d.open = true;
-  el.scrollIntoView({ block: "center" });
-  el.focus();
-}
-
-// "Мои правки": every key of the layer, the saved and the not saved ones
-function renderEdits() {
-  const box = $("#game-edits");
-  if (!W.r || !W.r.editable) { box.hidden = true; return; }
-  box.hidden = false;
-  const items = [];
-  const seen = new Set();
-  for (const src of [W.edits, W.r.layer || {}])
-    for (const [sec, keys] of Object.entries(src))
-      for (const key of Object.keys(keys)) {
-        if (seen.has(sec + "/" + key)) continue;
-        seen.add(sec + "/" + key);
-        items.push([sec, key]);
-      }
-  const line = ([sec, key]) => {
-    const ev = editVal(sec, key), sv = savedVal(sec, key);
-    const unsaved = !sameVal(ev, sv);
-    const name = (sec ? "[" + sec + "] " : "") + key;
-    const what = ev === undefined ? " — вернётся значение рецепта" :
-      ev === "" || (Array.isArray(ev) && !ev.length) ? " — убран из рецепта" : " = " + shown(ev);
-    // a field to go to: an edit, a key of the schema or of the recipe (a key known
-    // to neither, taken away by its cross, has none until it is saved)
-    const field = ev !== undefined || schemaOf(sec, key) || baseVal(sec, key) !== undefined;
-    return h("li", { class: unsaved ? "unsaved" : null },
-      field ? h("a", { href: "#", onclick: e => { e.preventDefault(); focusKey(sec, key); } }, h("code", null, name)) :
-        h("code", null, name), what,
-      unsaved ? h("span", { class: "small" }, " (не сохранено)") : null,
-      ev === undefined ? null : h("button", { class: "x", title: "вернуть значение рецепта", "aria-label": "вернуть значение рецепта",
-        onclick: () => { setEdit(sec, key, undefined); renderTab(); } }, "×"));
-  };
-  box.replaceChildren(h("div", { class: "row-head" }, h("h3", null, "Мои правки")),
-    items.length ? h("ul", null, items.map(line)) : h("p", { class: "small" }, "правок нет"));
-}
 function shown(v) {
   if (v === undefined || v === null) return "—";
   return Array.isArray(v) ? (v.length ? v.join("; ") : "(пусто)") : (v === "" ? "(пусто)" : v);
 }
 
-function schemaOf(sec, key) {
-  const list = W.r.kind === "native" ? W.schema.game : W.schema.wine;
-  return list.find(e => e.section === sec && e.key === key);
+// RECIPE-TEXT-BEGIN (scripts/test-bare-web.py runs this part in node)
+// The recipe's text line by line as bare_app's ini.c reads it (blanks " \t\r\v\f"
+// only; ";" or "#" first: a comment; "[name]": a section; "key = value"): where
+// each key is, for the editor and its guide. The page never makes the layer of
+// a text: the server does (PUT /api/recipe/F/text), by the same rules.
+const CBLANK = " \t\r\v\f";
+function ctrim(s) {
+  let a = 0, b = s.length;
+  while (a < b && CBLANK.includes(s[a])) a++;
+  while (b > a && CBLANK.includes(s[b - 1])) b--;
+  return s.slice(a, b);
 }
 
-// why a value would be refused (bare_web.py value_problem() says the same), "" if not
-function problem(sec, key, v) {
-  if (v === "") return "";
-  if (/[\x00-\x1f]/.test(v)) return "управляющие символы";
-  if (/^[;#]|\s[;#]/.test(v)) return "«;» или «#» после пробела — это комментарий";
-  const e = schemaOf(sec, key);
-  if (!e) return "";
-  if (e.type === "enum" && !e.values.includes(v)) return "одно из: " + e.values.join(", ");
-  if (e.type === "int" || e.type === "float") {
-    if ((e.also || []).includes(v)) return "";
-    const n = Number(v);
-    if (v.trim() === "" || isNaN(n) || (e.type === "int" && !Number.isInteger(n))) return e.type === "int" ? "целое число" : "число";
-    if ((e.min !== undefined && n < e.min) || (e.max !== undefined && n > e.max)) return "от " + e.min + " до " + e.max;
-  }
-  if (e.type === "bool" && !/^(yes|no|true|false|1|0)$/i.test(v)) return "yes или no";
-  if (e.type === "text" && e.pattern && !new RegExp(e.pattern).test(v)) return "не в том виде (пример: " + (e.example || "") + ")";
-  if (e.type === "list" && e.item_pattern && !new RegExp(e.item_pattern).test(v)) return "не в том виде";
-  if (e.type === "list" && e.item === "reg" && !/^[^=]*[^\\=]\\[^\\=]+=/.test(v)) return "нужно KEY\\NAME=DATA";
-  const acts = W.schema.actions || [];
-  if (e.type === "stick" && acts.length) {
-    const ok = acts.filter(a => a.group === "stick" && (a.takes || []).includes(key)).map(a => a.name);
-    if (!ok.includes(v)) return "одно из: " + ok.join(", ");
-  }
-  if (e.type === "keys" && acts.length) {
-    if (acts.some(a => a.name === v && a.group !== "key" && a.group !== "stick")) return "";
-    const keys = new Set(acts.filter(a => a.group === "key").map(a => a.name));
-    const parts = actionKeys(v);
-    if (!parts || !parts.length || parts.length > 4 || !parts.every(p => keys.has(p.toLowerCase())))
-      return "не клавиша и не действие";
-  }
-  return "";
-}
-
-// keys joined by "+" as bare_app_wine splits them (kp+ is a key)
-function actionKeys(v) {
+// each line {n (from 1), start, end (offsets of the text), kind (blank, comment,
+// section, key, bad), sec (the section it is in, lower case), name (of the
+// section or the key, as written), key (lower case), value (its comment cut)}
+function textLines(text) {
   const out = [];
-  let i = 0;
-  while (i < v.length) {
-    let j = v.indexOf("+", i);
-    if (j < 0) j = v.length;
-    if (j - i === 2 && v.slice(i, j) === "kp" && j < v.length) j++;
-    if (j < v.length && v[j] !== "+") return null;
-    if (j > i) out.push(v.slice(i, j));
-    i = j + 1;
+  let sec = "", start = 0, n = 0;
+  for (const raw of text.split("\n")) {
+    const t = ctrim(raw);
+    const l = { n: ++n, start, end: start + raw.length, sec, kind: "bad" };
+    if (!t || t[0] === ";" || t[0] === "#") l.kind = t ? "comment" : "blank";
+    else if (t[0] === "[") {
+      const e = t.indexOf("]");
+      l.kind = "section";
+      l.name = ctrim(e >= 0 ? t.slice(1, e) : t.slice(1));
+      sec = l.sec = l.name.toLowerCase();
+    } else {
+      const i = t.indexOf("=");
+      if (i > 0 && ctrim(t.slice(0, i))) {
+        l.kind = "key";
+        l.name = ctrim(t.slice(0, i));
+        l.key = l.name.toLowerCase();
+        l.value = ctrim(t.slice(i + 1).replace(/[ \t\r\v\f][;#].*$/, "").replace(/^[;#].*$/, ""));
+      }
+    }
+    out.push(l);
+    start += raw.length + 1;
   }
   return out;
 }
 
-// the edit of one value: an input (select, text, lines), the recipe's and the default value beside it
-function editor(sec, key, opts) {
-  opts = opts || {};
-  const e = schemaOf(sec, key) || { type: "text", hint: "Ключа нет в схеме: записывается как текст." };
-  const list = isList(sec, key);
-  const ev = editVal(sec, key), bv = baseVal(sec, key);
-  const note = h("div", { class: "err" });
-  const check = v => {
-    if (v === undefined) { note.textContent = ""; return true; }
-    const bad =(Array.isArray(v) ? v : [v]).map(x => problem(sec, key, x)).find(x => x);
-    note.textContent = bad || "";
-    return !bad;
-  };
-  let input;
-  const changed = v => { check(v); setEdit(sec, key, v); if (opts.onchange) opts.onchange(v); };
-  // what the key is without an edit: the recipe's value, else the default
-  const dv0 = defVal(sec, key);
-  const keep = bv !== undefined && !(Array.isArray(bv) && !bv.length) ? shown(bv) + " (из рецепта)" :
-    dv0 !== undefined ? shown(dv0) + " (по умолчанию)" : "не задан";
-  if (list) {
-    input = h("textarea", { rows: 2, placeholder: keep });
-    input.value = Array.isArray(ev) ? ev.join("\n") : "";
-    input.oninput = () => {
-      const lines = input.value.split("\n").map(x => x.trim()).filter(x => x);
-      changed(lines.length ? lines : (drop.checked ? [] : undefined));
-    };
-  } else if (e.type === "enum" || e.type === "stick" || e.type === "bool") {
-    let vals = e.values || [];
-    if (e.type === "stick") vals = (W.schema.actions || []).filter(a => a.group === "stick" && (a.takes || []).includes(key)).map(a => a.name);
-    if (e.type === "bool") vals = ["yes", "no"];
-    input = h("select", null, h("option", { value: "\u0001" }, keep),
-      vals.map(v => h("option", { value: v }, v)));
-    input.value = ev === undefined || ev === "" ? "\u0001" : ev;
-    if (ev !== undefined && ev !== "" && !vals.includes(ev)) input.append(h("option", { value: ev }, ev));
-    input.value = ev === undefined || ev === "" ? "\u0001" : ev;
-    input.onchange = () => changed(input.value === "\u0001" ? (drop.checked ? "" : undefined) : input.value);
-  } else {
-    input = h("input", { type: "text", placeholder: keep, title: keep, list: e.type === "keys" ? "actions-list" : null });
-    input.value = ev === undefined ? "" : ev;
-    input.oninput = () => changed(input.value.trim() === "" ? (drop.checked ? "" : undefined) : input.value.trim());
+// the line of an offset (the cursor)
+function lineOf(lines, pos) {
+  for (const l of lines) if (pos <= l.end) return l;
+  return lines[lines.length - 1];
+}
+
+// the lines of a key (a list's: each of them)
+function keyLines(lines, sec, key) {
+  return lines.filter(l => l.kind === "key" && l.sec === sec.toLowerCase() && l.key === key.toLowerCase());
+}
+
+// key = value put into the text: a key the text has given that value on its
+// line (add: one more line, a list's next value), else a new line in its
+// section (after the section's last key line, the top: before the first
+// section), the section made at the end where the text has none. {text, n
+// (the line's number), from, to (the value in the new text)}
+function keyPut(text, sec, key, value, add) {
+  const lines = textLines(text);
+  const line = key + " = " + value;
+  const mine = keyLines(lines, sec, key);
+  const done = (t, start) => ({ text: t, n: t.slice(0, start).split("\n").length,
+    from: start + key.length + 3, to: start + key.length + 3 + value.length });
+  if (mine.length && !add) {
+    const l = mine[0];
+    return done(text.slice(0, l.start) + line + text.slice(l.end), l.start);
   }
-  // a key of the recipe taken away: "key =" in the layer
-  const drop = h("input", { type: "checkbox" });
-  drop.checked = ev === "" || (Array.isArray(ev) && !ev.length);
-  drop.onchange = () => {
-    if (drop.checked) { if (input.tagName === "SELECT") input.value = "\u0001"; else input.value = ""; changed(list ? [] : ""); }
-    else changed(undefined);
-  };
-  const dropBox = bv !== undefined ? h("label", { class: "small drop-key", title: "строка «" + key +
-    " =» в правках: ключ рецепта не действует" + (dv0 !== undefined ? ", действует умолчание " + shown(dv0) : "") },
-  drop, " удалить ключ") : null;
-  if (ev !== undefined && ev !== "") check(ev);
-  const dv = defVal(sec, key);
-  input.classList.add("edit");
-  input.dataset.key = sec + "/" + key;
-  return h("div", { class: "field" },
-    h("div", { class: "vals small" }, "умолч.: ", h("b", null, shown(dv)), "  ·  рецепт: ", h("b", null, shown(bv))),
-    input, dropBox, note);
-}
-
-function fieldRow(sec, key) {
-  const e = schemaOf(sec, key);
-  return h("tr", null, h("td", { class: "key" }, h("code", null, (sec ? "[" + sec + "] " : "") + key),
-    e && e.hint ? h("div", { class: "small" }, e.hint) : null), h("td", null, editor(sec, key)));
-}
-
-// what the player changed on the device (controls.<key>): button A is B for the game
-function playerOf(key) {
-  const p = (W.r.player_controls || {}).pairs || [];
-  const x = p.find(q => q.from === key);
-  if (!x) return "";
-  return x.to === "-" ? "ничего" : "как " + x.to.toUpperCase();
-}
-
-// the controls hint out of the labels: "L stick  cursor    A  click…", F5/F6 last
-function buildHint(ru) {
-  const sec = ru ? "labels.ru" : "labels";
-  const first = [], second = [];
-  for (const c of W.schema.controls) {
-    if (c.nolabel || (c.device === "start_select" && !W.schema.start_select)) continue;
-    const l = curVal(sec, c.key);
-    if (!l) continue;
-    (/^f\d$/.test(c.key) ? second : first).push((ru ? c.ru : c.en) + "  " + l);
-  }
-  second.push(ru ? "F5  свернуть    F6  быстрое меню" : "F5  minimise    F6  quick menu");
-  return first.join("    ") + "\\n" + second.join("    ");
-}
-
-function hintBox() {
-  const box = h("div");
-  const fill = () => {
-    box.replaceChildren(h("h3", null, "Подсказка при старте"),
-      h("p", { class: "small" }, "Собирается из подписей сама, пока вы её не правили. «\\n» — новая строка."),
-      h("table", { class: "resp form" }, ["hint.ru", "hint"].map(k => {
-        const ed = editor("", k, { onchange: () => { W.hintTouched = true; } });
-        return h("tr", null, h("td", { class: "key" }, h("code", null, k)), h("td", null, ed));
-      })),
-      h("div", { class: "actions" }, h("button", { class: "secondary", onclick: () => { regen(true); } },
-        "Собрать из подписей")));
-  };
-  // force: both (the button); else the one of the labels' language changed
-  const regen = (force, ru) => {
-    if (W.hintTouched && !force) return;
-    if (force || !ru) setEdit("", "hint", buildHint(false));
-    if (force || ru) setEdit("", "hint.ru", buildHint(true));
-    fill();
-  };
-  W.regenHint = regen;
-  fill();
-  return box;
-}
-
-function controlsTab() {
-  const rows = W.schema.controls.filter(c => {
-    if (c.device === "start_select" && !W.schema.start_select && baseVal("keys", c.key) === undefined) return false;
-    for (const [k, v] of Object.entries(c.needs || {})) if ((curVal("keys", k) || defVal("keys", k)) !== v) return false;
-    return true;
-  }).map(c => {
-    const label = sec => c.nolabel ? h("span", { class: "small" }, "—") :
-      editor(sec, c.key, { onchange: () => W.regenHint && W.regenHint(false, sec === "labels.ru") });
-    return h("tr", null,
-      h("td", { class: "key" }, h("b", null, c.ru), c.note ? h("div", { class: "small" }, c.note) : null),
-      h("td", { "data-label": "Действие" }, editor("keys", c.key, { onchange: () => { if (c.kind === "stick") renderTab(); } })),
-      h("td", { "data-label": "Подпись (рус.)" }, label("labels.ru")), h("td", { "data-label": "Подпись (англ.)" }, label("labels")),
-      playerOf(c.key) ? h("td", { class: "small", "data-label": "У игрока" }, playerOf(c.key)) : h("td", { class: "small empty" }));
-  });
-  const pc = W.r.player_controls || {};
-  return [
-    h("p", { class: "hint" }, "Действие: клавиша (esc, enter, ctrl+s — вместе через +), мышь (lbutton, rbutton, " +
-      "wheelup…), кнопка геймпада (pad_a…), magnify (лупа) или none. Подписи показываются на экране «Управление» " +
-      "приставки в опциях игры (Y на плитке игры). Пустое поле — правки нет: действует то, что написано в нём серым " +
-      "(значение рецепта или, если в рецепте ключа нет, умолчание). Весь рецепт текстом — на вкладке «Файл»."),
-    h("table", { class: "ctl resp form" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
-      h("th", null, "Подпись (рус.)"), h("th", null, "Подпись (англ.)"), h("th", null, "У игрока")), rows),
-    pc.value ? h("p", { class: "small" }, "Своя перестановка кнопок игрока на приставке: ", h("code", null, pc.value),
-      ". Её можно перенести в рецепт кнопкой внизу.") : null,
-    hintBox()];
-}
-
-const SCREEN_KEYS = [["", "mode"], ["", "modes"], ["", "rows"], ["", "scale"], ["", "cursor"],
-  ["keys", "cursor_speed"], ["", "fps_limit"], ["", "gamma"]];
-
-function screenTab() {
-  return [h("table", { class: "resp form" }, SCREEN_KEYS.map(([s, k]) => fieldRow(s, k)))];
-}
-
-function envPresets() {
-  return h("div", { class: "presets" }, h("h3", null, "Заготовки env"),
-    (W.schema.env_presets || []).map(p => h("div", { class: "preset" },
-      h("button", { class: "secondary", onclick: () => {
-        const cur = (editVal("", "env") !== undefined ? editVal("", "env") : baseVal("", "env") || "").split(/\s+/).filter(x => x);
-        const names = p.value.split(/\s+/).map(t => t.split("=")[0]);
-        const out = cur.filter(t => !names.includes(t.split("=")[0])).concat(p.value.split(/\s+/));
-        setEdit("", "env", out.join(" "));
-        renderTab();
-      } }, "добавить"), " ", h("b", null, p.name), h("div", { class: "small" }, h("code", null, p.value), " — ", p.hint))));
-}
-
-const OTHER = "\u0001other";	// the block of the keys the schema does not know
-
-// the block of "Дополнительно" a key is in: its section, or OTHER
-function blockOf(sec, key) { return schemaOf(sec, key) ? sec : OTHER; }
-
-// the keys of "Дополнительно" by block, in the schema's order, the unknown ones last
-function fineKeys() {
-  const list = W.r.kind === "native" ? W.schema.game : W.schema.wine;
-  const shownKeys = new Set(W.r.kind === "native" ? [] : SCREEN_KEYS.map(x => x.join("/")));
-  const blocks = new Map();
-  const add = (b, sec, key, e) => { if (!blocks.has(b)) blocks.set(b, []); blocks.get(b).push({ sec, key, e }); };
-  for (const e of list) {
-    if (e.hidden || shownKeys.has(e.section + "/" + e.key)) continue;
-    if (W.r.kind !== "native" && (e.tab === "controls")) continue;
-    add(e.section, e.section, e.key, e);
-  }
-  // what the recipe or the layer has that the schema does not know
-  const known = new Set(list.map(e => e.section + "/" + e.key));
-  for (const src of [W.r.base || {}, W.edits])
-    for (const [s, keys] of Object.entries(src))
-      for (const k of Object.keys(keys))
-        if (!known.has(s + "/" + k)) { known.add(s + "/" + k); add(OTHER, s, k, null); }
-  if (blocks.has(OTHER)) { const o = blocks.get(OTHER); blocks.delete(OTHER); blocks.set(OTHER, o); }
-  return blocks;
-}
-
-function fineTab() {
-  W.fineOpen = W.fineOpen || {};
-  const body = h("div");
-  const search = h("input", { type: "search", class: "search", placeholder: "Поиск по ключу, разделу, подсказке",
-    autocomplete: "off" });
-  search.value = W.fineQuery || "";
-  const only = h("input", { type: "checkbox" });
-  only.checked = !!W.fineOnly;
-  const presets = W.r.kind === "native" ? null : envPresets();
-  const fill = () => {
-    const q = (W.fineQuery || "").toLowerCase();
-    const set = (sec, key) => baseVal(sec, key) !== undefined || editVal(sec, key) !== undefined;
-    const out = [];
-    for (const [b, keys] of fineKeys()) {
-      const rows = keys.filter(({ sec, key, e }) => (!W.fineOnly || set(sec, key)) && (!q ||
-        key.toLowerCase().includes(q) || sec.toLowerCase().includes(q) || ("[" + sec + "]").includes(q) ||
-        (e && e.hint && e.hint.toLowerCase().includes(q))));
-      if (!rows.length) continue;
-      const title = b === OTHER ? "Прочее (ключей нет в схеме)" : b ? "[" + b + "]" : "Основные ключи (без раздела)";
-      const d = h("details", null, h("summary", null, title, h("span", { class: "small" }, "  " + rows.length)),
-        h("table", { class: "resp form" }, rows.map(({ sec, key }) => fieldRow(sec, key))));
-      d.open = q ? true : W.fineOpen[b] !== undefined ? W.fineOpen[b] : keys.some(({ sec, key }) => set(sec, key));
-      d.ontoggle = () => { if (!q) W.fineOpen[b] = d.open; };
-      out.push(d);
+  const s = sec.toLowerCase();
+  let after = null;	// the line after which it goes
+  if (mine.length) after = mine[mine.length - 1];
+  else if (!s) {
+    const head = lines.findIndex(l => l.kind === "section");
+    const top = head < 0 ? lines : lines.slice(0, head);
+    const keys = top.filter(l => l.kind === "key");
+    after = keys.length ? keys[keys.length - 1] : null;
+    if (!after) {	// no key at the top: before the first section, after what is above it
+      const above = top.filter(l => l.kind !== "blank");
+      after = above.length ? above[above.length - 1] : null;
+      if (!after) return done(line + "\n" + text, 0);
     }
-    body.replaceChildren(...(out.length ? out : [h("p", { class: "small" }, "Ничего не нашлось.")]));
-    if (presets) presets.hidden = !!q;	// the env presets: not while searching
+  } else {
+    const heads = lines.filter(l => l.kind === "section" && l.sec === s);
+    if (heads.length) {
+      const h0 = heads[heads.length - 1];
+      const next = lines.find(l => l.n > h0.n && l.kind === "section");
+      const block = lines.filter(l => l.n > h0.n && (!next || l.n < next.n) && l.kind === "key");
+      after = block.length ? block[block.length - 1] : h0;
+    } else {	// a new section at the end, a blank line before it
+      const pre = text === "" ? "" : text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+      const head = "[" + s + "]\n";
+      return done(text + pre + head + line + "\n", text.length + pre.length + head.length);
+    }
+  }
+  return done(text.slice(0, after.end) + "\n" + line + text.slice(after.end), after.end + 1);
+}
+
+// the one change of the editor's text from old to new (an edit the browser can undo)
+function diffEdit(a, b) {
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0;
+  while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  return { from: i, to: a.length - j, insert: b.slice(i, b.length - j) };
+}
+
+// the values of [labels] and [labels.ru] of the text (a key's last line, as the readers take it)
+function labelsOf(text) {
+  const out = { labels: {}, "labels.ru": {} };
+  for (const l of textLines(text))
+    if (l.kind === "key" && out[l.sec]) out[l.sec][l.key] = l.value;
+  return out;
+}
+
+// an env preset added to the env line of a wine.ini (its variables of the same
+// names replaced), the line made where there is none
+function envPut(text, value) {
+  const l = keyLines(textLines(text), "", "env")[0];
+  const cur = l ? l.value.split(/[ \t]+/).filter(x => x) : [];
+  const names = value.split(/\s+/).map(t => t.split("=")[0]);
+  return keyPut(text, "", "env", cur.filter(t => !names.includes(t.split("=")[0])).concat(value.split(/\s+/)).join(" "));
+}
+
+// The guide: every key of the schema by what it is about, each with what it
+// does, its values, its default, a line to write; the actions of [keys]; the
+// sections; ready examples. Made of the schema, the recipe's defaults (bare_app_wine
+// --defaults) and its game's values.
+const GUIDE_GROUPS = [["controls", "Управление"], ["labels", "Подписи кнопок"], ["screen", "Экран"],
+  ["launch", "Запуск и файлы"], ["env", "Окружение"], ["more", "Дополнительно"]];
+const SECTION_HELP = {
+  "": "Общие ключи рецепта: строки до первого раздела.",
+  keys: "Раздел [keys]: что делает в игре каждая кнопка и каждый стик приставки.",
+  labels: "Раздел [labels]: подписи кнопок по-английски — что кнопка делает в игре (экран «Управление» в опциях игры на приставке).",
+  "labels.ru": "Раздел [labels.ru]: подписи кнопок по-русски.",
+  env: "Раздел [env] (у своих программ, game.ini): переменные окружения игры, по строке «ИМЯ = значение»; имя переменной пишется как есть, большие и малые буквы различаются.",
+};
+const ACTION_WORDS = { key: "Клавиши", mouse: "Мышь", pad: "Геймпад (как у Xbox 360)", special: "Особые", stick: "Режимы стиков" };
+const LABEL_EXAMPLE = { labels: "jump", "labels.ru": "прыжок" };
+
+function entryValues(e, acts, key) {
+  if (e.type === "enum") return "одно из: " + e.values.join(", ");
+  if (e.type === "bool") return "yes или no";
+  if (e.type === "int" || e.type === "float")
+    return (e.type === "int" ? "целое число" : "число") + (e.min !== undefined ? " от " + e.min + " до " + e.max : "") +
+      ((e.also || []).length ? "; или " + e.also.join(", ") : "");
+  if (e.type === "stick") {
+    const ok = acts.filter(a => a.group === "stick" && (a.takes || []).includes(key)).map(a => a.name);
+    return ok.length ? "одно из: " + ok.join(", ") : "режим стика (в описании)";
+  }
+  if (e.type === "keys") return "клавиша (вместе через «+»: ctrl+s), кнопка мыши, кнопка геймпада, magnify или none";
+  if (e.type === "list") return "по строке на значение" + (e.item === "reg" ? ", KEY\\NAME=DATA" : "");
+  if (e.pattern) return "в виде " + (e.example || "…");
+  return "текст";
+}
+
+function guideModel(schema, kind, r) {
+  const list = (kind === "native" ? schema.game : schema.wine) || [];
+  const acts = schema.actions || [];
+  const defs = r.defaults || {}, base = r.base || {};
+  const ctl = {};
+  for (const c of schema.controls || []) ctl[c.key] = c;
+  const pairs = (r.player_controls || {}).pairs || [];
+  const groups = GUIDE_GROUPS.map(([id, title]) => ({ id, title, words: [], entries: [], presets: [] }));
+  const group = id => groups.find(g => g.id === id) || groups[groups.length - 1];
+  for (const e of list) {
+    const sec = e.section, key = e.key;
+    const d = (defs[sec] || {})[key];
+    const c = kind !== "native" || sec ? ctl[key] : null;
+    const b = (base[sec] || {})[key];
+    let value = e.example !== undefined ? e.example : sec.startsWith("labels") ? LABEL_EXAMPLE[sec] :
+      d !== undefined ? (Array.isArray(d) ? d[0] : d) : e.values ? e.values[0] : e.type === "bool" ? "yes" :
+        e.type === "keys" ? "esc" : e.min !== undefined ? String(e.min) : "";
+    const x = c && sec === "keys" ? pairs.find(p => p.from === key) : null;
+    group(e.group).entries.push({
+      id: sec + "/" + key, sec, key, name: (sec ? "[" + sec + "] " : "") + key, hint: e.hint,
+      button: c && (sec === "keys" || sec.startsWith("labels")) ? c.ru : null, values: entryValues(e, acts, key),
+      def: d === undefined || d === "" ? null : shownValue(d), recipe: b === undefined ? null : shownValue(b),
+      value, line: key + " = " + value, list: e.type === "list", hidden: !!e.hidden, required: !!e.required,
+      note: c && sec === "keys" ? c.note || null : null,
+      needs: c && sec === "keys" && c.needs ? Object.entries(c.needs).map(([k, v]) => "действует, когда " + k + " = " + v).join("; ") : null,
+      device: c && c.device === "start_select" && !schema.start_select ? "у этой приставки нет кнопок Select и Start" : null,
+      player: x ? (x.to === "-" ? "ничего" : "как " + x.to.toUpperCase()) : null,
+    });
+  }
+  const g = id => groups.find(x => x.id === id);
+  if (kind !== "native") {
+    g("controls").words.push(SECTION_HELP.keys,
+      "Действие кнопки: клавиша (esc, enter, ctrl+s — вместе через +), мышь (lbutton, rbutton, wheelup…), кнопка " +
+      "геймпада (pad_a…), magnify (лупа) или none. Нет строки кнопки — действует умолчание (написано у кнопки).");
+    const pc = r.player_controls || {};
+    if (pc.value) g("controls").words.push("Своя перестановка кнопок игрока на приставке: " + pc.value +
+      ". Её можно перенести в рецепт кнопкой «Перенести управление игрока в рецепт» внизу.");
+    g("controls").actions = Object.keys(ACTION_WORDS).map(k => [ACTION_WORDS[k], acts.filter(a => a.group === k).map(a =>
+      a.name + (k === "stick" && a.takes ? " (" + a.takes.join(", ") + ")" : ""))]).filter(a => a[1].length);
+    g("env").presets = schema.env_presets || [];
+  } else {
+    g("controls").words.push("У своей программы кнопки — её собственные: keys (кнопки как клавиши SDL) и gamepad " +
+      "(игровой контроллер SDL), разделов [keys] нет.");
+    g("env").words.push(SECTION_HELP.env);
+    g("env").entries.push({ id: "env/*", sec: "env", key: "SDL_BAREAPP_GL_ASYNC", name: "[env] ИМЯ", hint:
+      "Переменная окружения игры: «ИМЯ = значение». Пример: картинку GPU приставка читает кадром позже, и следующий кадр " +
+      "игры идёт одновременно с работой GPU над этим (DOOM 3).", values: "текст", def: null, recipe: null, value: "1",
+      line: "SDL_BAREAPP_GL_ASYNC = 1", list: false, any: true });
+  }
+  g("labels").words.push(SECTION_HELP.labels, SECTION_HELP["labels.ru"]);
+  if ((schema.obsolete || []).length) g("more").words.push("Больше не используются: " + schema.obsolete.join(", ") +
+    " (подсказки при запуске игры больше нет). Такие строки старых рецептов ничего не делают, их можно удалить.");
+  return groups.filter(x => x.entries.length || x.words.length);
+}
+
+function shownValue(v) { return Array.isArray(v) ? v.join("; ") : v; }
+
+// the examples «хочу → что написать»: lines [section, key, value] (env: an env
+// preset's value added)
+function guideExamples(kind) {
+  if (kind === "native") return [
+    { want: "Кнопку — как клавишу", lines: [["", "keys", "f2=F9, f3=F5"]], words: "keys: кнопка=клавиша SDL через запятую." },
+    { want: "Кнопку геймпада — по-другому", lines: [["", "gamepad", "f3=guide, l2=none"]], words: "gamepad: кнопка=кнопка игрового контроллера SDL." },
+    { want: "Ограничить кадры", lines: [["", "fps_limit", "30"]], words: "Не больше 30 кадров в секунду; none — без предела." },
+    { want: "Растянуть на весь экран", lines: [["", "scale", "stretch"]], words: "fit — с полями, stretch — весь экран, integer — целый масштаб." },
+    { want: "Подписать кнопку по-русски", lines: [["labels.ru", "a", "прыжок"]], words: "Подпись видна на экране «Управление» в опциях игры." },
+    { want: "Добавить переменную окружения", lines: [["env", "SDL_BAREAPP_GL_ASYNC", "1"]], words: "Раздел [env], «ИМЯ = значение»." },
+    { want: "Вернуть как было", lines: [], words: "Удалите строку — ключ перестанет действовать. «Сбросить правки» — рецепт игры как был." },
+  ];
+  return [
+    { want: "Переназначить кнопку", lines: [["keys", "y", "esc"]], words: "Кнопка Y — клавиша Esc. Клавиши вместе — через «+»: ctrl+s." },
+    { want: "Правый стик — мышь", lines: [["keys", "rstick", "mouse"]], words: "Курсор правым стиком (медленнее левого); скорость — cursor_speed." },
+    { want: "Сменить разрешение", lines: [["", "mode", "1024x768"]], words: "Режим рабочего стола Windows; если игра переключается сама — ещё строки modes." },
+    { want: "Ограничить кадры", lines: [["", "fps_limit", "30"]], words: "Не больше 30 кадров в секунду: ровнее, меньше нагрев; none — без предела." },
+    { want: "Подписать кнопку по-русски", lines: [["labels.ru", "y", "меню"]], words: "Подпись видна на экране «Управление» в опциях игры." },
+    { want: "Добавить переменную окружения", env: "WINEBARE_FPS=1", lines: [], words: "env — «ИМЯ=значение» через пробел; WINEBARE_FPS=1 пишет кадры в секунду в журнал." },
+    { want: "Вернуть как было", lines: [], words: "Удалите строку — ключ перестанет действовать (действует умолчание). «Сбросить правки» — рецепт игры как был." },
+  ];
+}
+// RECIPE-TEXT-END
+
+function schemaOf(sec, key) {
+  const list = W.r.kind === "native" ? W.schema.game : W.schema.wine;
+  return list.find(e => e.section === sec.toLowerCase() && e.key === key.toLowerCase());
+}
+
+// the guide's entry of a key ([env] of a game.ini: its one entry for any name)
+function entryOf(sec, key) {
+  const all = (W.guide || []).flatMap(g => g.entries);
+  return all.find(e => !e.any && e.sec === sec.toLowerCase() && e.key === key.toLowerCase()) ||
+    (sec.toLowerCase() === "env" ? all.find(e => e.any) : null) || null;
+}
+
+// "Мои правки": the saved edits, each against the game's recipe ("было → стало", a
+// key taken away); a line puts the cursor on its key in the editor
+function renderEdits() {
+  const box = $("#game-edits");
+  if (!W.r || !W.r.editable) { box.hidden = true; return; }
+  box.hidden = false;
+  const items = [];
+  for (const [sec, keys] of Object.entries(W.r.layer || {}))
+    for (const [key, v] of Object.entries(keys)) {
+      const was = ((W.r.base || {})[sec] || {})[key];
+      const gone = v === "" || (Array.isArray(v) && !v.length);
+      const name = (sec ? "[" + sec + "] " : "") + key;
+      items.push(h("li", null, h("a", { href: "#", onclick: e => { e.preventDefault(); goKey(sec, key); } }, h("code", null, name)),
+        ": ", gone ? h("span", null, shown(was), " → ", h("i", null, "удалён")) :
+          h("span", null, was === undefined ? h("i", null, "не было") : shown(was), " → ", h("b", null, shown(v)))));
+    }
+  const reset = h("button", { id: "game-reset", class: "secondary", type: "button", onclick: () => resetGame() }, "Сбросить правки");
+  reset.disabled = !!W.busy || W.r.layer_version === "none";
+  reset.title = W.r.layer_version === "none" ? "правок нет: рецепт игры как есть" : "убрать все правки: рецепт игры как был";
+  box.replaceChildren(...[h("div", { class: "row-head" }, h("h3", null, "Мои правки"), reset),
+    W.r.layer_problem && !W.r.layer ? h("p", { class: "small bad" }, "Файл правок не читается: " + W.r.layer_problem) :
+      items.length ? h("ul", null, items) : h("p", { class: "small" }, "правок нет: действует рецепт игры как есть"),
+    textDirty() ? h("p", { class: "small dirty" }, "В тексте есть несохранённые изменения: здесь — то, что сохранено.") : null]
+    .filter(x => x));
+}
+
+// the n-th line (from 1) of the editor selected and in sight
+function goLine(ta, n) {
+  const lines = ta.value.split("\n");
+  if (n < 1 || n > lines.length) return;
+  let start = 0;
+  for (let i = 0; i < n - 1; i++) start += lines[i].length + 1;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(start, start + lines[n - 1].length);
+  W.cursorSeen = true;
+  inSight(ta, n);
+}
+
+// line n of the editor in its view and the page's (a third down the window, not under the bar)
+function inSight(ta, n) {
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 18;
+  ta.scrollTop = Math.max(0, (n - 1) * lh - ta.clientHeight / 3);
+  const y = ta.getBoundingClientRect().top + (n - 1) * lh - ta.scrollTop;
+  if (y < 60 || y > innerHeight - 120) window.scrollBy(0, y - innerHeight / 3);
+  if (W.gutterSync) W.gutterSync();
+}
+
+// a change of the editor's text as one edit the browser can undo (Ctrl+Z), the
+// value of the line it made selected
+function applyText(ta, res) {
+  const ed = diffEdit(ta.value, res.text);
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(ed.from, ed.to);
+  let ok = false;
+  try { ok = document.execCommand(ed.insert ? "insertText" : "delete", false, ed.insert); } catch (e) { ok = false; }
+  if (!ok || ta.value !== res.text) {	// no editing command here: the text set, its input told
+    ta.value = res.text;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  ta.setSelectionRange(res.from, res.to);
+  W.cursorSeen = true;
+  inSight(ta, res.n);
+  W.pick = null;
+  helpNow();
+}
+
+// a key of the guide, of "Мои правки" or of an error: its line in the editor if
+// the text has it (the cursor on it), else the help shows it with «Вставить строку»
+function goKey(sec, key) {
+  if (W.tab !== "recipe") { W.tab = "recipe"; renderTab(); }
+  const ta = W.textArea;
+  if (!ta) return;
+  const mine = keyLines(textLines(ta.value), sec, key);
+  if (mine.length) {
+    W.pick = null;
+    goLine(ta, mine[0].n);
+    helpNow();
+    return;
+  }
+  W.pick = { sec, key };
+  helpNow();
+  const box = $("#key-help");
+  if (box) box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+// The help by the editor: the key of the cursor's line (or the one picked), all
+// the guide says of it, where it is or a button that writes its line; its entry
+// in the guide marked (and in sight where the guide is a column of its own)
+function helpNow() {
+  const box = $("#key-help"), ta = W.textArea;
+  if (!box || !ta) return;
+  const lines = textLines(ta.value);
+  const cur = lineOf(lines, ta.selectionStart);
+  if (W.gutterMark) W.gutterMark(W.cursorSeen ? cur.n : 0);
+  if (!W.cursorSeen && !W.pick) {	// the editor not yet visited: no line of a cursor
+    box.replaceChildren(h("p", null, "Поставьте курсор на строку с ключом — здесь появится её описание. " +
+      "Ключ в справочнике — щелчок по нему."));
+    markEntry(null);
+    return;
+  }
+  let sec, key, kids = [];
+  if (W.pick) ({ sec, key } = W.pick);
+  else if (cur.kind === "key") { sec = cur.sec; key = cur.name; }
+  if (key === undefined) {
+    const words = cur.kind === "section" ? SECTION_HELP[cur.sec] || "Раздел [" + cur.name + "]: справочнику он неизвестен, его ключи сохраняются как текст." :
+      cur.kind === "comment" ? "Комментарий: на игру не действует и не сохраняется." :
+        cur.kind === "bad" ? "Строка не читается: нужно «ключ = значение», «[раздел]» или комментарий («;» в начале)." :
+          "Поставьте курсор на строку с ключом — здесь появится её описание. Ключ в справочнике — щелчок по нему.";
+    box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, words));
+    markEntry(null);
+    return;
+  }
+  const e = entryOf(sec, key);
+  const mine = keyLines(lines, sec, key);
+  const name = (sec ? "[" + sec + "] " : "") + key;
+  if (!e && !sec && (W.schema.obsolete || []).includes(key.toLowerCase())) {
+    box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, h("code", null, name),
+      " — ключ больше не используется: подсказки при запуске игры больше нет. Строку можно удалить."));
+    markEntry(null);
+    return;
+  }
+  if (!e) {
+    box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, h("code", null, name),
+      " — такого ключа справочник не знает: он сохраняется как текст, при сохранении будет замечание. Проверьте, нет ли опечатки."));
+    markEntry(null);
+    return;
+  }
+  const where = mine.length ? h("div", { class: "actions" },
+    h("span", { class: "small" }, "В тексте: строка " + mine.map(l => l.n).join(", ")),
+    W.pick ? h("button", { class: "secondary", type: "button", onclick: () => goKey(sec, key) }, "Перейти к строке") : null,
+    e.list ? h("button", { class: "secondary", type: "button", onclick: () => applyText(ta, keyPut(ta.value, e.sec, e.any ? key : e.key, e.value, true)) },
+      "Добавить ещё строку") : null) :
+    h("div", { class: "actions" }, h("span", { class: "small" }, "В тексте этого ключа нет" +
+      (e.def !== null && e.def !== undefined ? ": действует умолчание " + e.def : "") + "."),
+    h("button", { type: "button", onclick: () => applyText(ta, keyPut(ta.value, e.sec, e.any ? key : e.key, e.value, e.list)) },
+      "Вставить строку «" + (e.any ? key + " = " + e.value : e.line) + "»"));
+  kids = [h("div", { class: "small" }, W.pick ? "Из справочника" : "Строка " + cur.n), entryBody(e, true), where];
+  box.replaceChildren(...kids);
+  markEntry(e.id);
+}
+
+// what the guide says of a key (full: also its hint when the guide shows it once for its group)
+function entryBody(e, full, common) {
+  return h("div", { class: "g-body" },
+    h("div", { class: "g-head" }, h("code", { class: "g-name" }, e.name), e.button ? h("span", { class: "small" }, " — " + e.button) : null,
+      e.required ? h("span", { class: "tag" }, "обязательный") : null),
+    full || !common || !common.has(e.hint) ? h("div", { class: "g-hint" }, e.hint) : null,
+    h("div", { class: "small" }, "Значение: " + e.values + (e.def !== null && e.def !== undefined ? ". По умолчанию: " + e.def : "") +
+      (e.recipe !== null && e.recipe !== undefined ? ". В рецепте игры: " + e.recipe : "") + "."),
+    e.note || e.needs || e.device || e.player ? h("div", { class: "small" }, [e.note, e.needs, e.device,
+      e.player ? "у игрока на приставке: " + e.player : null].filter(x => x).join("; ") + ".") : null,
+    h("div", { class: "small" }, "Пример: ", h("code", null, e.line)));
+}
+
+function markEntry(id) {
+  const g = $("#guide");
+  if (!g) return;
+  for (const x of $$(".g-entry.here", g)) x.classList.remove("here");
+  if (!id) return;
+  const el = $$(".g-entry", g).find(x => x.dataset.id === id);
+  if (!el) return;
+  el.classList.add("here");
+  const sc = $(".guide-scroll", g);	// a column of its own (a wide window): its entry in sight there
+  if (sc && sc.scrollHeight > sc.clientHeight + 4 && getComputedStyle(sc).overflowY !== "visible") {
+    const a = el.getBoundingClientRect(), b = sc.getBoundingClientRect();
+    if (a.top < b.top || a.bottom > b.bottom) sc.scrollTop += a.top - b.top - sc.clientHeight / 3;
+  }
+}
+
+const WIDE = window.matchMedia ? matchMedia("(min-width: 1000px)") : { matches: true, addEventListener() {} };
+
+// «Как редактировать рецепт»: a column beside the editor (a wide window), a block
+// under it that opens (a phone); its search filters the entries and examples
+function guideBox() {
+  const ta = W.textArea;
+  const d = h("details", { class: "guide", id: "guide" });
+  d.open = WIDE.matches || !!W.guideOpen;
+  d.addEventListener("toggle", () => { if (!WIDE.matches) W.guideOpen = d.open; });
+  const search = h("input", { type: "search", class: "search", placeholder: "Поиск по ключу, кнопке, описанию",
+    autocomplete: "off", "aria-label": "Поиск по справочнику" });
+  search.value = W.guideQuery || "";
+  const kind = W.r.kind;
+  const intro = h("div", { class: "g-intro" },
+    h("p", null, "Рецепт — текст настроек игры для приставки (" + (kind === "native" ? "game.ini" : "wine.ini") + "): " +
+      "по строке «ключ = значение». Строки до первого раздела — общие ключи; «[keys]» начинает раздел кнопок, «[labels]» и " +
+      "«[labels.ru]» — подписи кнопок" + (kind === "native" ? ", «[env]» — переменные окружения" : "") + "."),
+    h("p", null, "Ключ-список (reg, modes, saves, needs) пишется по строке на значение. Строка с «;» или «#» в начале — " +
+      "комментарий."),
+    h("p", null, "«Сохранить» записывает в ваши правки только отличия от рецепта игры: её файл на карте не меняется. " +
+      "Удалённая строка перестаёт действовать — действует умолчание. Комментарии и порядок строк не сохраняются: " +
+      "текст снова собирается из рецепта игры."),
+    h("p", null, "Вернуть несохранённое — «Отменить изменения», всё как в рецепте игры — «Сбросить правки». " +
+      "Курсор на строке — её описание рядом; щелчок по ключу ниже — его строка в тексте или «Вставить строку»."));
+  const exBox = h("div", { class: "g-examples" });
+  const exItems = guideExamples(kind).map(x => {
+    const lines = x.env ? ["env = … " + x.env] :
+      x.lines.map(([s, k, v]) => (s ? "[" + s + "] " : "") + k + " = " + v);
+    const act = x.env ? () => applyText(ta, envPut(ta.value, x.env)) :
+      x.lines.length ? () => { let r = null, t = ta.value; for (const [s, k, v] of x.lines) { r = keyPut(t, s, k, v); t = r.text; } applyText(ta, r); } : null;
+    return h("li", { class: "g-ex", "data-q": (x.want + " " + x.words + " " + lines.join(" ")).toLowerCase() },
+      h("b", null, x.want), " → ", lines.flatMap((l, i) => [i ? " " : null, h("code", null, l)]),
+      h("div", { class: "small" }, x.words),
+      act ? h("button", { class: "secondary", type: "button", onclick: act }, "Вписать") : null);
+  });
+  exBox.append(h("h3", null, "Хочу — что написать"), h("ul", null, exItems));
+  const groups = W.guide.map(g => {
+    const count = {};
+    for (const e of g.entries) count[e.hint] = (count[e.hint] || 0) + 1;
+    const common = new Set(Object.keys(count).filter(k => count[k] >= 3));
+    const entries = g.entries.map(e => h("div", { class: "g-entry", "data-id": e.id,
+      "data-q": [e.name, e.button, e.hint, e.values, e.def].filter(x => x).join(" ").toLowerCase() },
+    h("a", { href: "#", class: "g-link", onclick: ev => { ev.preventDefault(); goKey(e.sec, e.key); } }, entryBody(e, false, common))));
+    const words = g.words.concat([...common]);
+    return h("section", { class: "g-group", "data-group": g.id }, h("h3", null, g.title),
+      words.map(w => h("p", { class: "small g-words" }, w)),
+      (g.actions || []).map(([name, list]) => list.length > 12 ?
+        h("details", { class: "g-acts" }, h("summary", null, name + " (" + list.length + ")"), h("div", { class: "small" }, list.join(", "))) :
+        h("div", { class: "small g-acts" }, h("b", null, name + ": "), list.join(", "))),
+      entries,
+      (g.presets || []).length ? h("div", { class: "g-presets" }, h("div", { class: "small" }, h("b", null, "Заготовки env")),
+        g.presets.map(p => h("div", { class: "preset", "data-q": (p.name + " " + p.value + " " + p.hint).toLowerCase() },
+          h("button", { class: "secondary", type: "button", onclick: () => applyText(ta, envPut(ta.value, p.value)) }, "добавить"), " ",
+          h("b", null, p.name), h("div", { class: "small" }, h("code", null, p.value), " — ", p.hint)))) : null);
+  });
+  const none = h("p", { class: "small", hidden: true }, "Ничего не нашлось.");
+  const filter = () => {
+    const q = (W.guideQuery || "").toLowerCase();
+    intro.hidden = !!q;
+    let any = false;
+    for (const li of $$(".g-ex", exBox)) { li.hidden = !!q && !li.dataset.q.includes(q); any = any || !li.hidden; }
+    exBox.hidden = !!q && !$$(".g-ex", exBox).some(x => !x.hidden);
+    for (const s of groups) {
+      let n = 0;
+      for (const el of $$(".g-entry, .preset", s)) { el.hidden = !!q && !el.dataset.q.includes(q); if (!el.hidden) n++; }
+      for (const el of $$(".g-words, .g-acts", s)) el.hidden = !!q;
+      s.hidden = !!q && !n;
+      any = any || !s.hidden;
+    }
+    none.hidden = any;
   };
-  search.oninput = () => { W.fineQuery = search.value.trim(); fill(); };
-  only.onchange = () => { W.fineOnly = only.checked; fill(); };
-  fill();
-  return [h("div", { class: "actions" }, search, h("label", { class: "small" }, only, " только заданные (в рецепте или правках)")),
-    body, presets];
+  search.oninput = () => { W.guideQuery = search.value.trim(); filter(); };
+  d.append(h("summary", null, "Как редактировать рецепт"),
+    h("div", { class: "guide-scroll" }, h("h2", { class: "guide-title" }, "Как редактировать рецепт"), search, intro, exBox, groups, none));
+  filter();
+  return d;
+}
+
+function recipeTab() {
+  if (!W.r.editable) return [h("p", { class: "hint" }, "Файла рецепта у игры нет" + (W.r.base_path ? " (" + W.r.base_path + ")" : "") +
+    ": править нечего.")];
+  W.guide = guideModel(W.schema, W.r.kind, W.r);
+  const ta = h("textarea", { class: "code", spellcheck: "false", autocomplete: "off", autocapitalize: "off",
+    wrap: "off", "aria-label": "Текст рецепта " + (W.r.ini || "") });
+  ta.value = W.text !== null && W.text !== undefined ? W.text : W.r.text || "";
+  const gutter = h("pre", { class: "gutter", "aria-hidden": "true" });
+  const bad = new Set((W.textErrors || []).map(e => e.line));
+  let here = 0;
+  const numbers = () => {
+    const n = ta.value.split("\n").length;
+    if (gutter.childElementCount === n) return;
+    gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("span", { class: bad.has(i + 1) ? "bad" : null }, String(i + 1))));
+    here = 0;
+    gutter.scrollTop = ta.scrollTop;
+  };
+  W.gutterSync = () => { gutter.scrollTop = ta.scrollTop; };
+  W.gutterMark = n => {
+    if (here === n) return;
+    const kids = gutter.children;
+    if (kids[here - 1]) kids[here - 1].classList.remove("cur");
+    if (kids[n - 1]) kids[n - 1].classList.add("cur");
+    here = n;
+  };
+  ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
+  ta.addEventListener("input", () => {
+    W.text = ta.value;
+    W.cursorSeen = true;
+    note();
+    numbers();
+    helpNow();
+  });
+  // the help follows the cursor (keys, the mouse, a touch)
+  for (const ev of ["keyup", "mouseup", "focus"]) ta.addEventListener(ev, () => { W.pick = null; W.cursorSeen = true; helpNow(); });
+  // a Tab in the editor is a tab (the readers take it as a blank), not the next field
+  ta.addEventListener("keydown", e => {
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !ta.readOnly) {
+      e.preventDefault();
+      document.execCommand("insertText", false, "\t");
+    }
+  });
+  W.textArea = ta;
+  W.cursorSeen = false;
+  numbers();
+  const errs = (W.textErrors || []).length ? h("div", { class: "text-errors", role: "alert" },
+    h("b", null, "Не сохранено, исправьте:"), h("ul", null, W.textErrors.map(e => h("li", null,
+      e.line ? h("a", { href: "#", onclick: ev => { ev.preventDefault(); W.pick = null; goLine(ta, e.line); helpNow(); } }, "строка " + e.line) :
+        h("span", null, "весь текст"), ": " + e.text,
+      e.key ? [" · ", h("a", { href: "#", class: "about", onclick: ev => { ev.preventDefault(); W.pick = { sec: e.key.sec, key: e.key.key };
+        helpNow(); markEntry(entryOf(e.key.sec, e.key.key).id); const b = $("#key-help"); if (b) b.scrollIntoView({ block: "nearest" }); } },
+      "о ключе «" + e.key.key + "» в справочнике")] : null)))) : null;
+  const warns = (W.textWarnings || []).length ? h("div", { class: "small" }, "Замечания: ",
+    W.textWarnings.map(w => (w.line ? "строка " + w.line + ": " : "") + w.text).join("; ")) : null;
+  const help = h("div", { class: "key-help", id: "key-help", "aria-live": "polite" });
+  const guide = guideBox();
+  WIDE.onchange = () => { const g = $("#guide"); if (g) g.open = WIDE.matches || !!W.guideOpen; };
+  return [h("div", { class: "recipe" },
+    h("div", { class: "recipe-main" },
+      h("p", { class: "small" }, "Весь рецепт игры (" + (W.r.ini || "ini") + ") текстом. Комментарии (строки с ; или #) и " +
+        "порядок строк не сохраняются: после сохранения текст снова собирается из рецепта игры с его комментариями."),
+      errs, h("div", { class: "code-box" }, gutter, ta), warns),
+    help, guide)];
 }
 
 let checkTimer = null, checkStream = null;
@@ -1473,7 +1683,7 @@ function exportTab() {
   const note = h("span", { class: "small" });
   const b = h("button", null, "Скачать рецепт (zip)");
   b.onclick = async () => {
-    if (unsaved() && !confirm("На странице есть несохранённые правки: в рецепт попадёт только сохранённое. Продолжить?")) return;
+    if (unsaved() && !confirm("Текст рецепта изменён и не сохранён: в рецепт попадёт только сохранённое. Продолжить?")) return;
     b.disabled = true;
     note.textContent = "Собираю…";
     try {
@@ -1509,25 +1719,20 @@ function exportTab() {
     h("div", { class: "actions" }, b, note)];
 }
 
-// ---- the File tab: the recipe as its text (docs/ui-polish-plan.md C5) ----------
-// W.text: the text in the editor (null: as saved, W.r.text); W.textErrors: the
-// lines the server refused [{line, text}]
+// ---- what is not saved, the saves of the recipe ----------------------------------
 
-// What is not saved on the page of a recipe, two marks that are never both on
-// (the text is read-only while the forms have changes): the forms changed
-// (W.edits other than the saved layer), the text changed (W.text other than the
-// saved text). Any way off the page (a menu item, «← Мастерская», back and
-// forward, closing the tab) with either of them asks first; going from the
-// File tab to another with the text changed too. Every save names the layer's
-// version the page read (W.r.layer_version): the device's layer changed
+// What is not saved on the page of a recipe: the text changed (W.text other
+// than the saved text, one mark). Any way off the page (a menu item, «←
+// Мастерская», back and forward, closing the tab) with it asks first; the
+// recipe's tabs keep it (back on «Рецепт», it is there). Every save names the
+// layer's version the page read (W.r.layer_version): the device's layer changed
 // meanwhile, nothing is written and the page asks what to do.
-function formsDirty() { return !!W.r && !sameVal(W.edits, clone(W.r.layer)); }
 function textDirty() { return !!W.r && W.text !== null && W.text !== undefined && W.text !== W.r.text; }
-function unsaved() { return !!(W.r && W.r.editable && (formsDirty() || textDirty())); }
+function unsaved() { return !!(W.r && W.r.editable && textDirty()); }
 
 // A change of the recipe on its way (W.busy: its promise, null: none): one at a
 // time. Meanwhile its buttons are off (a second click or Enter sends nothing),
-// the forms, the text, the tabs and "Мои правки" do not take input (inert), a
+// the text, the guide, the tabs and "Мои правки" do not take input (inert), a
 // way off the page waits for its answer instead of asking; once it has
 // answered (saved, refused, the network gone, the time out) it is off again.
 function busy(fn) {
@@ -1546,13 +1751,19 @@ function bar() {
   const b = !!W.busy;
   if (W.result && unsaved()) { W.result = false; banner(""); }
   const n = $("#game-note");
-  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." :
-    formsDirty() ? "Есть несохранённые правки." : "";
+  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." : "";
   const rv = $("#game-revert");
   if (rv) rv.disabled = b || !textDirty();
   const sv = $("#game-save");
-  if (sv) sv.disabled = b || (W.tab === "file" && formsDirty());
-  for (const id of ["#game-reset", "#game-adopt"]) if ($(id)) $(id).disabled = b;
+  if (sv) sv.disabled = b;
+  // the bar: on «Рецепт», elsewhere while the text is not saved (its «Сохранить» in reach)
+  const gb = $("#game-bar");
+  if (gb && W.r) gb.hidden = !W.r.editable || (W.tab !== "recipe" && !textDirty() && !b);
+  const rs = $("#game-reset");
+  if (rs && W.r) rs.disabled = b || W.r.layer_version === "none";
+  const was = $("#game-edits .dirty");
+  if (!!was !== textDirty() && W.r && W.r.editable) renderEdits();
+  if ($("#game-adopt")) $("#game-adopt").disabled = b;
   for (const id of ["#game-body", "#game-tabs", "#game-edits"]) if ($(id)) $(id).inert = b;
 }
 const note = bar;
@@ -1617,7 +1828,6 @@ async function conflict(j, what, again) {
   return false;
 }
 
-// a saved recipe (the server's answer): the page made of it anew
 // After a change that got no answer: did it go through (the device's last_applied
 // is its id, and nothing came after it)? Then what the page has now is what was
 // sent: saved, nothing sent again (true). The page changed since: the version of
@@ -1629,8 +1839,7 @@ async function settleUnsure() {
   W.unsure = null;
   const la = j.last_applied;
   if (!la || la.id !== u.id || la.layer_version !== j.layer_version) return false;
-  const now = u.what === "layer" ? JSON.stringify({ sections: W.edits }) :
-    u.what === "text" ? (W.text !== null && W.text !== undefined ? W.text : W.r.text) : null;
+  const now = u.what === "text" ? (W.text !== null && W.text !== undefined ? W.text : W.r.text) : null;
   if (u.what === "reset" || now === u.body) {
     applied(j, u.what === "reset" ? "Правки сброшены (ответ приставки потерялся, но сброс прошёл)." :
       "Сохранено: ответ приставки потерялся, но запись прошла.");
@@ -1640,12 +1849,12 @@ async function settleUnsure() {
   return false;
 }
 
+// a saved recipe (the server's answer): the page made of it anew
 function applied(j, words) {
   W.r = j;
-  W.edits = clone(j.layer);
-  W.hintTouched = editVal("", "hint") !== undefined;
   W.text = null;
   W.textErrors = [];
+  W.pick = null;
   gameHead();
   renderTab();
   note();
@@ -1653,100 +1862,20 @@ function applied(j, words) {
   W.result = true;	// the banner says what came of a save: off once anything is unsaved again
 }
 
-
-// the n-th line (from 1) of the editor selected and in sight
-function goLine(ta, n) {
-  const lines = ta.value.split("\n");
-  if (n < 1 || n > lines.length) return;
-  let start = 0;
-  for (let i = 0; i < n - 1; i++) start += lines[i].length + 1;
-  ta.focus({ preventScroll: true });
-  ta.setSelectionRange(start, start + lines[n - 1].length);
-  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 18;
-  ta.scrollTop = Math.max(0, (n - 1) * lh - ta.clientHeight / 3);
-  // the page too: that line a third down the window (not under the bar at its bottom)
-  const y = ta.getBoundingClientRect().top + (n - 1) * lh - ta.scrollTop;
-  window.scrollBy(0, y - innerHeight / 3);
-}
-
-function fileTab() {
-  const locked = formsDirty();
-  const ta = h("textarea", { class: "code", spellcheck: "false", autocomplete: "off", autocapitalize: "off",
-    wrap: "off", "aria-label": "Текст рецепта " + (W.r.ini || "") });
-  ta.value = W.text !== null && W.text !== undefined ? W.text : W.r.text || "";
-  ta.readOnly = locked;
-  const gutter = h("pre", { class: "gutter", "aria-hidden": "true" });
-  const bad = new Set((W.textErrors || []).map(e => e.line));
-  const numbers = () => {
-    const n = ta.value.split("\n").length;
-    if (gutter.childElementCount === n) return;
-    gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("span", { class: bad.has(i + 1) ? "bad" : null }, String(i + 1))));
-    gutter.scrollTop = ta.scrollTop;
-  };
-  ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
-  ta.addEventListener("input", () => {
-    W.text = ta.value;
-    note();
-    numbers();
-  });
-  // a Tab in the editor is a tab (the readers take it as a blank), not the next field
-  ta.addEventListener("keydown", e => {
-    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !ta.readOnly) {
-      e.preventDefault();
-      document.execCommand("insertText", false, "\t");
-    }
-  });
-  numbers();
-  const errs = (W.textErrors || []).length ? h("div", { class: "text-errors", role: "alert" },
-    h("b", null, "Не сохранено, исправьте:"), h("ul", null, W.textErrors.map(e => h("li", null,
-      e.line ? h("a", { href: "#", onclick: ev => { ev.preventDefault(); goLine(ta, e.line); } }, "строка " + e.line) :
-        h("span", null, "весь текст"), ": " + e.text)))) : null;
-  const warns = (W.textWarnings || []).length ? h("div", { class: "small" }, "Замечания: ",
-    W.textWarnings.map(w => (w.line ? "строка " + w.line + ": " : "") + w.text).join("; ")) : null;
-  const lockBox = locked ? h("div", { class: "banner" },
-    "В формах (Управление, Экран, Дополнительно) есть несохранённые правки. Сохраните или отмените их, " +
-    "чтобы править текст: иначе одно затрёт другое.",
-    h("div", { class: "actions" },
-      h("button", { type: "button", onclick: () => saveForms() }, "Сохранить правки форм"),
-      h("button", { type: "button", class: "secondary", onclick: () => { dropForms(); renderTab(); } },
-        "Отменить правки форм"))) : null;
-  W.textArea = ta;
-  return [
-    h("p", { class: "hint" }, "Весь рецепт игры (" + (W.r.ini || "ini") + ") текстом: «ключ = значение», разделы " +
-      "[keys], [labels], [labels.ru]. Ключ, которого нет в тексте, не действует; списки (reg, modes, saves, needs) — " +
-      "по строке на значение. «Сохранить» запишет в правки только отличия от рецепта игры; её файл на карте не меняется."),
-    h("p", { class: "small" }, "Комментарии (строки с ; или #) и порядок строк не сохраняются: после сохранения " +
-      "текст снова собирается из рецепта игры с его комментариями."),
-    lockBox, errs,
-    h("div", { class: "code-box" }, gutter, ta), warns];
-}
-
-// the forms' edits saved (all of them, also those of the tabs not shown); true: saved
-async function formsSave(version) {
-  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
-  const bad = [];
-  for (const [sec, keys] of Object.entries(W.edits))
-    for (const [key, v] of Object.entries(keys))
-      for (const x of Array.isArray(v) ? v : [v]) {
-        const p = problem(sec, key, String(x));
-        if (p) bad.push((sec ? "[" + sec + "] " : "") + key + ": " + p);
-      }
-  if (bad.length) { say(new Error("Исправьте поля с ошибками: " + bad.join("; "))); return false; }
-  let res;
-  try {
-    res = await layerRequest("PUT", "layer", JSON.stringify({ sections: W.edits }), "application/json", version);
-  } catch (e) { say(e); return false; }
-  const j = res.j;
-  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", formsSave);
-  if (res.status !== 200) { say(new Error(j.error)); return false; }
-  applied(j, savedWords(j) + ((j.warnings || []).length ? " Замечания: " + j.warnings.join("; ") : ""));
-  return true;
+// an error of the text that is about a key the guide knows: that key (its line
+// in the text sent; an error of no line: the key it names in «»)
+function errorKey(text, e) {
+  if (e.line > 0) {
+    const l = textLines(text)[e.line - 1];
+    return l && l.kind === "key" && entryOf(l.sec, l.name) ? { sec: l.sec, key: l.name } : null;
+  }
+  const m = /«([^»]+)»/.exec(e.text || "");
+  return m && entryOf("", m[1]) ? { sec: "", key: m[1] } : null;
 }
 
 // the text saved: the server makes the layer of it; true: saved
 async function textSave(version) {
   try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
-  if (formsDirty()) { banner("Сначала сохраните или отмените правки форм.", true); return false; }
   const text = W.text !== null && W.text !== undefined ? W.text : W.r.text;
   let res;
   try { res = await layerRequest("PUT", "text", text, "text/plain; charset=utf-8", version); }
@@ -1754,12 +1883,14 @@ async function textSave(version) {
   const j = res.j;
   if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", textSave);
   if (res.status !== 200) {
-    W.textErrors = j.errors || [];
+    W.guide = W.guide || guideModel(W.schema, W.r.kind, W.r);
+    W.textErrors = (j.errors || []).map(e => Object.assign({}, e, { key: errorKey(text, e) }));
     W.textWarnings = j.warnings || [];
+    if (W.tab !== "recipe") W.tab = "recipe";
     renderTab();
     banner(j.error, true);
     const first = W.textErrors.find(e => e.line);
-    if (first && W.textArea) goLine(W.textArea, first.line);
+    if (first && W.textArea) { goLine(W.textArea, first.line); helpNow(); }
     return false;
   }
   W.textWarnings = j.warnings || [];
@@ -1768,20 +1899,7 @@ async function textSave(version) {
   return true;
 }
 
-const saveForms = busy(formsSave), saveText = busy(textSave);
-
-// what is changed saved: the forms' or the text (the bar's button, the window of leaving)
-function saveChanged() {
-  if (formsDirty()) return saveForms();
-  if (W.tab === "file" || textDirty()) return saveText();
-  return saveForms();
-}
-
-function dropForms() {
-  W.edits = clone(W.r.layer);
-  W.hintTouched = editVal("", "hint") !== undefined;
-  note();
-}
+const saveText = busy(textSave);
 
 function dropText() {
   W.text = null;
@@ -1797,22 +1915,8 @@ function revertText() {
   renderTab();
 }
 
-// going from the File tab (to another tab, to a key of "Мои правки") with the
-// text changed: saved, dropped, or staying; false: stay. The forms' changes
-// stay on the page from tab to tab (one set of edits).
-async function leaveTab() {
-  if (W.tab !== "file" || !textDirty()) return true;
-  const v = await ask("Текст рецепта не сохранён", [h("p", null, "Вы изменили текст на вкладке «Файл» и не " +
-    "сохранили его. Сохранить изменения?")],
-  [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
-    { label: "Остаться", value: null, cls: "secondary", focus: true }]);
-  if (v === "save") return saveText();
-  if (v === "drop") { dropText(); return true; }
-  return false;
-}
-
-// leaving the page of the recipe (another page or game) with anything unsaved:
-// saved (its banner kept on the next page), dropped, or staying; false: stay
+// leaving the page of the recipe (another page or game) with the text not
+// saved: saved (its banner kept on the next page), dropped, or staying; false: stay
 async function gameMayLeave() {
   if (W.busy) {	// a change on its way: nothing left to choose, its answer decides
     await W.busy;
@@ -1821,18 +1925,16 @@ async function gameMayLeave() {
     return true;
   }
   if (!unsaved()) return true;
-  const text = textDirty();
-  const v = await ask(text ? "Текст рецепта не сохранён" : "Правки рецепта не сохранены", [h("p", null,
-    (text ? "Вы изменили текст рецепта " : "В формах рецепта ") + W.r.name + (text ? " и не сохранили его." :
-      " есть несохранённые правки.") + " Сохранить перед уходом?")],
+  const v = await ask("Текст рецепта не сохранён", [h("p", null,
+    "Вы изменили текст рецепта " + W.r.name + " и не сохранили его. Сохранить перед уходом?")],
   [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
     { label: "Остаться", value: null, cls: "secondary", focus: true }]);
   if (v === "save") {
-    if (!(await saveChanged())) return false;
+    if (!(await saveText())) return false;
     carryBanner = { text: $("#banner").textContent, bad: false };
     return true;
   }
-  if (v === "drop") { dropForms(); dropText(); return true; }
+  if (v === "drop") { dropText(); return true; }
   return false;
 }
 
@@ -1847,18 +1949,16 @@ function renderTab() {
     if (l < tabs.scrollLeft) tabs.scrollLeft = l;
     else if (r > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = r - tabs.clientWidth;
   }
-  const body = t === "controls" ? controlsTab() : t === "screen" ? screenTab() : t === "fine" ? fineTab() :
-    t === "file" ? fileTab() : t === "export" ? exportTab() : checkTab();
+  if (t !== "recipe") { W.textArea = null; W.gutterMark = W.gutterSync = null; }
+  const body = t === "recipe" ? recipeTab() : t === "export" ? exportTab() : checkTab();
   $("#game-body").replaceChildren(...body.filter(x => x));
-  $("#game-bar").hidden = t === "check" || t === "export" || !W.r.editable;
-  $("#game-revert").hidden = t !== "file";
-  $("#game-save").textContent = t === "file" ? "Сохранить текст" : "Сохранить";
   bar();
+  if (t === "recipe") helpNow();
 }
 
-// a tab of the recipe chosen (its button, #game/F/TAB)
-async function chooseTab(t) {
-  if (t === W.tab || !(await leaveTab())) return;
+// a tab of the recipe chosen (its button, #game/F/TAB): the text not saved stays
+function chooseTab(t) {
+  if (t === W.tab) return;
   W.tab = t;
   renderTab();
 }
@@ -1871,9 +1971,8 @@ function gameHead() {
     (r.layer ? " · правки " + r.layer_path : " · правок нет") + (r.running ? " · идёт сейчас" : "");
   if (r.layer_problem) banner("Файл правок не читается (" + r.layer_problem + "): сохраните заново или сбросьте.", true);
   else if (r.layer_state === "broken") banner("bare_app не принял правки: " + (r.layer_error || "?"), true);
-  // a built-in game has no file of a recipe: neither the forms nor the File tab
-  const tabs = r.kind === "wine" ? ["controls", "screen", "fine", "file", "check", "export"] :
-    r.kind === "native" ? ["fine", "file", "check", "export"] : ["check"];
+  // a built-in game has no file of a recipe: no text to edit
+  const tabs = r.kind === "built-in" ? ["check"] : ["recipe", "check", "export"];
   if (r.kind === "built-in")
     $("#game-meta").textContent += " · файла рецепта у неё нет: её настройки — в опциях игры на приставке";
   if (!tabs.includes(W.tab)) W.tab = tabs[0];
@@ -1893,33 +1992,24 @@ async function loadGame(folder) {
   stopCheck();
   W.folder = folder;
   W.r = null;
+  W.textArea = null;
   $("#game-edits").hidden = true;
+  $("#game-bar").hidden = true;
   $("#game-body").replaceChildren(h("p", { class: "small" }, "Загружаю…"));
   try {
-    if (!W.schema) {
-      W.schema = await api("GET", "/api/schema");
-      $("#actions-list").replaceChildren(...(W.schema.actions || []).filter(a => a.group !== "stick")
-        .map(a => h("option", { value: a.name, label: (GROUPS[a.group] || a.group) + ": " + a.name })));
-    }
+    if (!W.schema) W.schema = await api("GET", "/api/schema");
     W.r = await api("GET", "/api/recipe/" + encodeURIComponent(folder));
   } catch (e) { return say(e); }
-  W.edits = clone(W.r.layer);
-  W.hintTouched = editVal("", "hint") !== undefined;
-  W.fineQuery = ""; W.fineOnly = false; W.fineOpen = {};
-  W.text = null; W.textErrors = []; W.textWarnings = [];
+  W.text = null; W.textErrors = []; W.textWarnings = []; W.pick = null; W.guideQuery = "";
   W.result = false; W.unsure = null;
   gameHead();
   renderTab();
 }
 
-// the bar's «Сохранить» / «Сохранить текст»: what its tab shows
-function saveGame() {
-  return W.tab === "file" ? saveText() : saveForms();
-}
-
 async function resetRaw(version) {
   try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
-  if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return false;
+  if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт игры как есть" +
+    (textDirty() ? ", несохранённые изменения текста пропадут" : "") + ".")) return false;
   let res;
   try { res = await layerRequest("DELETE", "layer", undefined, null, version); } catch (e) { say(e); return false; }
   const j = res.j;
@@ -1936,7 +2026,7 @@ async function adoptRaw() {
   const pc = W.r.player_controls || {};
   if (!confirm("Перенести перестановку кнопок игрока (" + pc.value + ") в правки рецепта? Кнопки и подписи " +
     "перепишутся в [keys] и [labels], а своя перестановка игрока на приставке будет очищена " +
-    "(инверсия осей и чувствительность стиков останутся у игрока). Несохранённые правки на странице пропадут.")) return;
+    "(инверсия осей и чувствительность стиков останутся у игрока). Несохранённые изменения текста пропадут.")) return;
   try {
     const r = await api("POST", "/api/recipe/" + encodeURIComponent(W.folder) + "/adopt-controls");
     applied(r, "Перенесено: " + r.moved.map(p => p.from + "→" + p.to).join(", ") +
@@ -2182,8 +2272,7 @@ pages.update = () => {
 
 $("#install-rescan").onclick = () => scanInstall();
 $("#log-close").onclick = () => closeLog();
-$("#game-save").onclick = () => saveGame();
-$("#game-reset").onclick = () => resetGame();
+$("#game-save").onclick = () => saveText();
 $("#game-revert").onclick = revertText;
 $("#game-adopt").onclick = adoptGame;
 $("#saves-all").onclick = guard(() => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
