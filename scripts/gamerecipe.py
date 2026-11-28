@@ -125,13 +125,25 @@ def sources(spec):
 
 
 def load_picture(spec, alpha=False):
-    """a picture file, or ARCHIVE:ENTRY of a game (game_pictures.py)"""
+    """a picture file, or ARCHIVE:ENTRY of a game (game_pictures.py); a
+    Telltale texture (.d3dtx: the DDS picture in it)"""
     from PIL import Image
     m = re.match(r"^(.+\.(?:lod|wad|exe|dll|bik)):([^/:]+)$", spec, re.I)
     try:
         if m:
             import game_pictures
             im = game_pictures.picture(path(m.group(1)), m.group(2))
+        elif spec.lower().endswith(".d3dtx"):
+            import io
+            if os.path.getsize(path(spec)) > 64 << 20:
+                raise RecipeError("too big for a texture")
+            with open(path(spec), "rb") as f:
+                data = f.read()
+            at = data.find(b"DDS ")
+            if at < 0:
+                raise RecipeError("no DDS picture in it")
+            im = Image.open(io.BytesIO(data[at:]))
+            im.load()
         else:
             im = Image.open(path(spec))
         return im.convert("RGBA" if alpha else "RGB")
@@ -139,16 +151,49 @@ def load_picture(spec, alpha=False):
         raise RecipeError("cover %s: %s" % (spec, e))
 
 
-def make_cover(spec, dst, crop, back_spec=None):
+def framed(spec, crop, frame_spec):
+    """The square crop ("X Y SIZE") of spec in the shape of frame_spec (an
+    icon: its transparency) with its dark border at the edges: a picture
+    made to look as the icons beside it (Tales of Monkey Island's first
+    chapter as the others' wavy portraits)"""
+    from PIL import Image, ImageChops, ImageFilter
+    frame = load_picture(frame_spec, alpha=True)
+    im = load_picture(spec, alpha=True)
+    nums = crop.split()
+    if len(nums) != 3 or not all(n.isdigit() for n in nums):
+        raise RecipeError("cover_frame needs cover_crop X Y SIZE, not %s" % crop)
+    x, y, s = map(int, nums)
+    if x + s > im.width or y + s > im.height:
+        raise RecipeError("cover_crop %s: outside the %dx%d picture" % (crop, im.width, im.height))
+    im = im.crop((x, y, x + s, y + s)).resize(frame.size, Image.LANCZOS)
+    shape = frame.getchannel("A")
+    im.putalpha(ImageChops.multiply(im.getchannel("A"), shape))
+    # the frame's dark border: its near black pixels near its edge
+    k = max(3, frame.width // 20) | 1
+    inner = shape.point(lambda a: 255 if a > 128 else 0).filter(ImageFilter.MinFilter(k))
+    dark = frame.convert("L").point(lambda v: 255 if v < 24 else 0)
+    ring = ImageChops.multiply(ImageChops.subtract(shape, inner), dark)
+    im.paste(frame, (0, 0), ring)
+    return im
+
+
+def make_cover(spec, dst, crop, back_spec=None, frame_spec=None):
     """spec: a picture file, or ARCHIVE:ENTRY of a game (game_pictures.py);
     crop: center, top, bottom, left, right, "X Y SIZE" in its pixels, or fit
-    (all of it, on a blurred, darker copy of itself). With back_spec (a
-    picture likewise) the picture, transparent around (an icon), is put
-    whole on that one blurred and darker, with a shadow."""
+    (all of it, on a blurred, darker copy of itself; what is transparent
+    in it shows that, not the colour its pixels keep: Worms' picture has
+    white there). With back_spec (a picture likewise) the picture,
+    transparent around (an icon), is put whole on that one blurred and
+    darker, with a shadow. With frame_spec the crop is cut to that icon's
+    shape (framed()) and put as fit."""
     try:
         from PIL import Image, ImageEnhance, ImageFilter
     except ImportError:
         raise RecipeError("covers need Python's PIL (apt install python3-pil)")
+    if frame_spec:
+        icon = framed(spec, crop, frame_spec)
+        _fit(icon, dst)
+        return
     if back_spec:
         back = load_picture(back_spec)
         w, h = back.size
@@ -167,18 +212,11 @@ def make_cover(spec, dst, crop, back_spec=None):
         back.alpha_composite(fg, (x, y))
         back.convert("RGB").save(dst, optimize=True)
         return
+    if crop == "fit":
+        _fit(load_picture(spec, alpha=True), dst)
+        return
     im = load_picture(spec)
     w, h = im.size
-    if crop == "fit":
-        k = COVER / max(w, h)
-        s = min(w, h)
-        back = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
-        back = back.resize((COVER, COVER), Image.LANCZOS).filter(ImageFilter.GaussianBlur(12))
-        back = ImageEnhance.Brightness(back).enhance(0.45)
-        fg = im.resize((round(w * k), round(h * k)), Image.LANCZOS)
-        back.paste(fg, ((COVER - fg.width) // 2, (COVER - fg.height) // 2))
-        back.save(dst, optimize=True)
-        return
     nums = crop.split()
     if len(nums) == 3 and all(n.isdigit() for n in nums):
         x, y, s = map(int, nums)
@@ -190,6 +228,23 @@ def make_cover(spec, dst, crop, back_spec=None):
         y = {"top": 0, "bottom": h - s}.get(crop, (h - s) // 2)
     im = im.crop((x, y, x + s, y + s)).resize((COVER, COVER), Image.LANCZOS)
     im.save(dst, optimize=True)
+
+
+def _fit(im, dst):
+    """im (RGBA) whole in the cover, on a blurred and darker copy of itself;
+    its transparent parts over black"""
+    from PIL import Image, ImageEnhance, ImageFilter
+    w, h = im.size
+    flat = Image.new("RGBA", im.size, (0, 0, 0, 255))
+    flat.alpha_composite(im)
+    k = COVER / max(w, h)
+    s = min(w, h)
+    back = flat.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
+    back = back.resize((COVER, COVER), Image.LANCZOS).filter(ImageFilter.GaussianBlur(12))
+    back = ImageEnhance.Brightness(back).enhance(0.45)
+    fg = im.resize((round(w * k), round(h * k)), Image.LANCZOS)
+    back.alpha_composite(fg, ((COVER - fg.width) // 2, (COVER - fg.height) // 2))
+    back.convert("RGB").save(dst, optimize=True)
 
 
 def wine_exe(d):
@@ -441,7 +496,8 @@ def install_game(name, g, games, data, source=None, move=False, strict=True, log
             return os.path.join(dest, spec[5:]) if spec and spec.startswith("game:") else spec
         try:
             make_cover(here(in_game(g["cover"])), os.path.join(dest, "cover.png"),
-                       g.get("cover_crop", "center"), here(in_game(g.get("cover_back"))))
+                       g.get("cover_crop", "center"), here(in_game(g.get("cover_back"))),
+                       here(in_game(g.get("cover_frame"))))
         except (RecipeError, OSError) as e:
             if strict:
                 raise

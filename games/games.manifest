@@ -50,12 +50,17 @@ work = lab/images/work
 ;              ARCHIVE:ENTRY, a picture inside the game's .lod (Heroes III)
 ;              or .wad (Doom), PROGRAM.exe:icon, its biggest icon, or
 ;              VIDEO.bik:SECONDS, a frame of a video (ffmpeg), see
-;              scripts/game_pictures.py; cropped square (cover_crop: center,
+;              scripts/game_pictures.py, or TEXTURE.d3dtx, a Telltale
+;              texture; cropped square (cover_crop: center,
 ;              top, bottom, left, right, "X Y SIZE" in the picture's
-;              pixels, or fit: all of it on a blurred copy), 240x240, saved
+;              pixels, or fit: all of it on a blurred copy, what is
+;              transparent in it over black), 240x240, saved
 ;              as cover.png in the game's directory
 ;   cover_back a picture (as cover) blurred and darker under the cover, which
 ;              is then put whole on it: for an icon
+;   cover_frame an icon (as cover) whose shape and dark border the crop of
+;              cover (cover_crop X Y SIZE) takes, then put as fit: a
+;              picture made to look as the icons of the game's other parts
 ;   cover_alt, cover_alt_crop  a picture of the game itself (game:PATH) for
 ;              the board when cover is a file of the PC's only (Steam's
 ;              library art, a box picture in lab/)
@@ -226,13 +231,15 @@ detect = MonkeyIsland101.exe
 ; (games/monkey1/README.md). Not its Launcher.exe (a page to pick a
 ; chapter): each chapter starts its own program. The engine's D3DX 9.41
 ; comes from Windows. Chapter 1's program has only Telltale's logo for an
-; icon: its cover is GOG's icon of the game, Flotsam Island.
+; icon: its cover is Guybrush of the tarot card in chapter 3's files, in the
+; wavy frame of chapter 2's icon, as the other chapters' portraits.
 dir = monkey1
 source = lab/games/Tales of Monkey Island/Tales of Monkey Island 1
 overlay = games/monkey1/overlay
 file = lab/redist/SysWOW64/D3DX9_41.dll
-cover = lab/games/Tales of Monkey Island/goggame-1207659066.ico
-cover_crop = fit
+cover = lab/games/Tales of Monkey Island/Tales of Monkey Island 3/Pack/obj_cardtarotloversguybrush.d3dtx
+cover_crop = 545 175 350
+cover_frame = lab/games/Tales of Monkey Island/Tales of Monkey Island 2/MonkeyIsland102.exe:icon
 cover_alt = game:MonkeyIsland101.exe:icon
 cover_alt_crop = fit
 
@@ -638,6 +645,7 @@ exclude = language_setup.*
 file = lab/redist/SysWOW64/D3DX9_43.dll
 file = lab/redist/SysWOW64/D3DCompiler_43.dll
 overlay = games/worms/overlay
-; cover: the worms on their globe (its language chooser's picture)
+; cover: the worms on their globe (its language chooser's picture; what is
+; transparent around it is white in its pixels: over black, as fit does)
 cover = lab/games/Worms World Party Remastered/language_setup.png
 cover_crop = fit
