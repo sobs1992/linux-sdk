@@ -1599,6 +1599,9 @@ async function layerRequest(method, what, body, ctype, version) {
 // page's changes dropped: said so), or back to the page (nothing lost).
 // "over": the request again; true: saved
 async function conflict(j, what, again) {
+  // what the banner says is of an earlier attempt (its error too: "не ответила
+  // за 30 с", "не отвечает"): not over this one's question
+  banner("");
   const v = await ask("Рецепт на приставке изменился", [
     h("p", null, "После того как эта страница прочитала рецепт, правки на приставке поменялись (другая вкладка, " +
       "другой компьютер или сама приставка). Ничего не записано, ваши изменения пока на странице."),
