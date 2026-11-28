@@ -84,7 +84,7 @@ function ask(title, body, buttons) {
     const back = h("div", { class: "modal-back" });
     const was = document.activeElement;
     let open = true;
-    const gone = () => end(null);
+    const gone = () => { if (!asking) end(null); };	// (the question of a way off stays: moves change its target)
     const end = v => {
       if (!open) return;
       open = false;
@@ -95,6 +95,7 @@ function ask(title, body, buttons) {
       resolve(v);
     };
     window.addEventListener("hashchange", gone);
+    if (typeof W === "object" && W.result) { W.result = false; banner(""); }	// a save's result: not over a new question
     const btns = buttons.map(b => h("button", { class: b.cls || null, type: "button", onclick: () => end(b.value) }, b.label));
     const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "modal-title" },
       h("h2", { id: "modal-title" }, title), h("div", { class: "modal-body" }, body), h("div", { class: "actions" }, btns));
@@ -142,47 +143,88 @@ async function mayLeave() {
 
 function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
 
-// The tab's history holds only the addresses shown, in their order. A way off
-// a recipe that stays (the answer «Остаться», a refused save) undoes that very
-// move by history.go(): a new entry (a link, a menu item, an address typed):
-// one back; back or forward: as far the other way. The move is the Navigation
-// API's where the browser has one (Chrome, Edge: its "navigate" event, right
-// for any entry, also one the browser made without telling the page: the same
-// address entered again replaces its entry and fires no hashchange); else each
-// entry shown is given its place (history.state.i: one more than the entry it
-// came from, or its own when gone back or forward to). No entry is rewritten
-// into another address; the move back is the recipe's own address again, shown
-// as a change of its tab (nothing read again, nothing lost).
-let histIndex = 0;	// the place of the entry shown
-let navMove = null;	// the last move (Navigation API): +n/-n back or forward, 1 a new entry, 0 none
-let leaving = false;	// a way off a recipe being asked about: other changes meanwhile wait
+// The tab's history holds only the addresses shown, in their order. While the
+// recipe of a game is shown its entry is the recipe's place. A way off it with
+// unsaved changes asks once: moves meanwhile (back, forward, a menu item, an
+// address typed) open no second question and close none; the answer is about
+// the last one (where the address is when it is answered). «Остаться» (and a
+// refused save) brings the address back to the recipe's place itself, however
+// far the moves went: history.go(the recipe's place − the place now); its own
+// way back is no way off. A move that dropped the recipe's entry (a new entry
+// after going back) leaves its place to an address never shown: that entry
+// becomes the recipe's again (replaceState). One way for every browser; the
+// places come from the Navigation API where there is one (an entry's index,
+// the recipe's entry found by its key: right also for an entry the browser
+// replaced without a hashchange, and in a full history: Chrome keeps 50), else
+// from the number each entry passed is given (history.state.i).
+let lastSeen = 0;	// the place of the entry the address was last on (no Navigation API)
+let recipeAt = null;	// the recipe shown: {hash, key (Navigation API), i}
+let asking = false;	// the question of a way off is open: moves meanwhile change its target only
+let returning = null;	// the address our own history.go() is bringing back
+const NAV = !!(window.navigation && navigation.currentEntry);
 function placeOfEntry() { const s = history.state; return s && typeof s.i === "number" ? s.i : null; }
-if (placeOfEntry() === null) history.replaceState({ i: 0 }, "", location.href);
-histIndex = placeOfEntry();
-if (window.navigation && navigation.currentEntry)
-  navigation.addEventListener("navigate", e => {
-    navMove = e.navigationType === "traverse" ? e.destination.index - navigation.currentEntry.index :
-      e.navigationType === "push" ? 1 : 0;
-  });
+
+// the place of the entry the address is on now (each entry passed is given its number)
+function placeNow() {
+  let i = placeOfEntry();
+  if (i === null) {	// a new entry (pushed from the last one seen)
+    i = lastSeen + 1;
+    history.replaceState({ i }, "", location.href);
+  }
+  lastSeen = i;
+  return NAV ? navigation.currentEntry.index : i;
+}
+
+// the recipe's place now (null: its entry is no more: the number it had)
+function recipePlace() {
+  if (NAV && recipeAt.key) {
+    const k = navigation.entries().findIndex(e => e.key === recipeAt.key);
+    if (k >= 0) return k;
+    return navigation.currentEntry.index - (lastSeen - recipeAt.i);
+  }
+  return recipeAt.i;
+}
+
+// back on the recipe's place: the address the recipe's again (its entry, or the
+// entry never shown that took its place)
+function backToRecipe() {
+  const steps = recipePlace() - placeNow();
+  if (steps) {
+    returning = recipeAt.hash;
+    history.go(steps);
+  } else if (gameOf(location.hash) !== gameOf(recipeAt.hash)) {
+    history.replaceState({ i: lastSeen }, "", recipeAt.hash);
+  }
+}
+
+placeNow();
 
 async function show() {
-  if (leaving) return;
-  // off the recipe of a game (another page, another game: a menu item, a
-  // link, an address typed, back or forward) with unsaved changes: asked first
-  const prev = shownHash, cur = placeOfEntry(), move = navMove;
+  if (returning !== null) {	// our way back: on the recipe's place again
+    const r = returning;
+    returning = null;
+    placeNow();
+    if (gameOf(location.hash) !== gameOf(r)) history.replaceState({ i: lastSeen }, "", r);	// its entry no more: that place is the recipe's
+    return;
+  }
+  if (asking) { placeNow(); return; }	// the question open: its target is wherever the address is
+  // off the recipe of a game (another page, another game) with unsaved changes: asked first
+  const prev = shownHash;
   if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
-    leaving = true;
+    placeNow();
+    asking = true;
     let go;
-    try { go = await mayLeave(); } finally { leaving = false; }
-    if (!go) {
-      const steps = move ? -move : cur === null ? -1 : histIndex - cur;
-      if (steps) history.go(steps);
+    try { go = await mayLeave(); } finally { asking = false; }
+    if (!go) { backToRecipe(); return; }
+    if (gameOf(location.hash) === gameOf(prev)) {	// back on the recipe meanwhile: nothing to leave
+      if (W.r) renderTab();
       return;
     }
   }
-  histIndex = cur === null ? histIndex + 1 : cur;
-  history.replaceState({ i: histIndex }, "", location.href);
+  placeNow();
   shownHash = location.hash;
+  recipeAt = shownHash.startsWith("#game/") ?
+    { hash: shownHash, key: NAV ? navigation.currentEntry.key : null, i: lastSeen } : null;
   // #part, or #game/FOLDER: a game's page
   const [name, ...rest] = (location.hash || "#status").slice(1).split("/");
   const p = pages[name] ? name : "status";
@@ -1502,6 +1544,7 @@ function busy(fn) {
 // the bar's buttons, the line beside them, what takes input: as the page's state is
 function bar() {
   const b = !!W.busy;
+  if (W.result && unsaved()) { W.result = false; banner(""); }
   const n = $("#game-note");
   if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." :
     formsDirty() ? "Есть несохранённые правки." : "";
@@ -1528,8 +1571,12 @@ function savedWords(j) {
 
 // a change of the layer: the request with the version read; {status, j}
 const REQUEST_MS = 30000;	// a change the device has not answered in this: given up
+// A change given up (no answer): W.unsure {id, what, body}. Whether it went through
+// is asked of the device at the next change (settleUnsure()): it keeps the id of
+// the last one that did (GET's last_applied).
 async function layerRequest(method, what, body, ctype, version) {
-  const headers = Object.assign({ "X-Layer-Version": version || W.r.layer_version || "" }, FROM_PAGE);
+  const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  const headers = Object.assign({ "X-Layer-Version": version || W.r.layer_version || "", "X-Request-Id": id }, FROM_PAGE);
   if (ctype) headers["Content-Type"] = ctype;
   const stop = new AbortController();
   const late = setTimeout(() => stop.abort(), REQUEST_MS);
@@ -1538,8 +1585,10 @@ async function layerRequest(method, what, body, ctype, version) {
     r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/" + what, { method, headers, body, signal: stop.signal });
     try { j = await r.json(); } catch (e) { /* not JSON */ }
   } catch (e) {
+    W.unsure = { id, what: method === "DELETE" ? "reset" : what, body };
     throw new Error(e.name === "AbortError" ? "Приставка не ответила за " + REQUEST_MS / 1000 + " с: записано ли, " +
-      "неизвестно. Перечитайте страницу." : "Приставка не отвечает. Проверьте кабель USB или Wi-Fi.");
+      "пока неизвестно. При следующем сохранении страница сверится с приставкой." :
+      "Приставка не отвечает. Проверьте кабель USB или Wi-Fi.");
   } finally { clearTimeout(late); }
   if (r.status === 401) location.reload();
   return { status: r.status, j: j || { error: "Ошибка " + r.status } };
@@ -1566,6 +1615,28 @@ async function conflict(j, what, again) {
 }
 
 // a saved recipe (the server's answer): the page made of it anew
+// After a change that got no answer: did it go through (the device's last_applied
+// is its id, and nothing came after it)? Then what the page has now is what was
+// sent: saved, nothing sent again (true). The page changed since: the version of
+// now taken, what it has goes over it (false). Not through: as before (false).
+async function settleUnsure() {
+  const u = W.unsure;
+  if (!u) return false;
+  const j = await api("GET", "/api/recipe/" + encodeURIComponent(W.folder));
+  W.unsure = null;
+  const la = j.last_applied;
+  if (!la || la.id !== u.id || la.layer_version !== j.layer_version) return false;
+  const now = u.what === "layer" ? JSON.stringify({ sections: W.edits }) :
+    u.what === "text" ? (W.text !== null && W.text !== undefined ? W.text : W.r.text) : null;
+  if (u.what === "reset" || now === u.body) {
+    applied(j, u.what === "reset" ? "Правки сброшены (ответ приставки потерялся, но сброс прошёл)." :
+      "Сохранено: ответ приставки потерялся, но запись прошла.");
+    return true;
+  }
+  W.r.layer_version = j.layer_version;
+  return false;
+}
+
 function applied(j, words) {
   W.r = j;
   W.edits = clone(j.layer);
@@ -1576,6 +1647,7 @@ function applied(j, words) {
   renderTab();
   note();
   banner(words);
+  W.result = true;	// the banner says what came of a save: off once anything is unsaved again
 }
 
 
@@ -1648,6 +1720,7 @@ function fileTab() {
 
 // the forms' edits saved (all of them, also those of the tabs not shown); true: saved
 async function formsSave(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
   const bad = [];
   for (const [sec, keys] of Object.entries(W.edits))
     for (const [key, v] of Object.entries(keys))
@@ -1669,6 +1742,7 @@ async function formsSave(version) {
 
 // the text saved: the server makes the layer of it; true: saved
 async function textSave(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
   if (formsDirty()) { banner("Сначала сохраните или отмените правки форм.", true); return false; }
   const text = W.text !== null && W.text !== undefined ? W.text : W.r.text;
   let res;
@@ -1830,6 +1904,7 @@ async function loadGame(folder) {
   W.hintTouched = editVal("", "hint") !== undefined;
   W.fineQuery = ""; W.fineOnly = false; W.fineOpen = {};
   W.text = null; W.textErrors = []; W.textWarnings = [];
+  W.result = false; W.unsure = null;
   gameHead();
   renderTab();
 }
@@ -1840,6 +1915,7 @@ function saveGame() {
 }
 
 async function resetRaw(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
   if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return false;
   let res;
   try { res = await layerRequest("DELETE", "layer", undefined, null, version); } catch (e) { say(e); return false; }

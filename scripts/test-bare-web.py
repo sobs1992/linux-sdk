@@ -3070,6 +3070,32 @@ class TextTest(unittest.TestCase):
         self.assertFalse(os.path.exists(lay))
         self.assertEqual(game_gets(), {"SDL_BAREAPP_GL_ASYNC": "1", "PAN_MESA_DEBUG": "linear"})
 
+    def test_last_applied(self):
+        """a change's id (X-Request-Id) kept with the version it left: a page whose
+        request got no answer finds out it went through (GET's last_applied)"""
+        v = self.version()
+        s, _, d = req("PUT", "/api/recipe/txt/text", lines_set(self.text(), "", "mode", "1024x768").encode(),
+                      {"Content-Type": "text/plain", "X-Layer-Version": v, "X-Request-Id": "t1-abc"})
+        self.assertEqual(s, 200, d)
+        r = jreq("GET", "/api/recipe/txt")[1]
+        self.assertEqual(r["last_applied"], {"id": "t1-abc", "layer_version": r["layer_version"]})
+        # a change without an id (or a refused one) leaves it as it was; the forms' and the reset's are kept too
+        self.assertEqual(text_put("txt", "not ini")[0], 400)
+        self.assertEqual(jreq("GET", "/api/recipe/txt")[1]["last_applied"]["id"], "t1-abc")
+        s, _, d = req("PUT", "/api/recipe/txt/layer", json.dumps({"sections": {"": {"gamma": "1.2"}}}).encode(),
+                      {"Content-Type": "application/json", "X-Layer-Version": r["layer_version"], "X-Request-Id": "t2"})
+        self.assertEqual(s, 200, d)
+        r = jreq("GET", "/api/recipe/txt")[1]
+        self.assertEqual(r["last_applied"], {"id": "t2", "layer_version": r["layer_version"]})
+        s, _, d = req("DELETE", "/api/recipe/txt/layer", None, {"X-Layer-Version": r["layer_version"], "X-Request-Id": "t3"})
+        self.assertEqual(s, 200, d)
+        r = jreq("GET", "/api/recipe/txt")[1]
+        self.assertEqual(r["last_applied"], {"id": "t3", "layer_version": "none"})
+        s, _, d = req("PUT", "/api/recipe/txt/text", self.text().encode(),
+                      {"Content-Type": "text/plain", "X-Layer-Version": "none", "X-Request-Id": "bad id!"})
+        self.assertEqual(s, 200, d)	# unchanged; an id not of the form taken for none
+        self.assertEqual(jreq("GET", "/api/recipe/txt")[1]["last_applied"]["id"], "t3")
+
     def test_unknown_key_named_as_written(self):
         """the warning of a key the schema does not know names it as the text does"""
         s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))

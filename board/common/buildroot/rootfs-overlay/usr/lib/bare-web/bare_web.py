@@ -1558,6 +1558,7 @@ class Recipe:
         if not out["editable"]:
             return out
         out["layer_version"] = layer_version(self)
+        out["last_applied"] = APPLIED.get(self.folder)
         raw = self.layer_raw()
         layer, err, lents = None, None, []
         if raw is not None:
@@ -1635,6 +1636,20 @@ def layer_version(r):
             return hashlib.sha256(f.read(LAYER_MAX + 1)).hexdigest()[:16]
     except OSError:
         return "unreadable"
+
+
+# The last change of each layer that went through, by its request's id (the page's
+# X-Request-Id): {folder: {id, layer_version}}. A page whose request got no
+# answer (its time out) asks GET /api/recipe what came of it ("last_applied"):
+# its id there with the version of now: it went through, nothing to send again.
+REQUEST_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+APPLIED = {}
+
+
+def applied_mark(r, rid):
+    """(under RECIPE_LOCK, after a change went through) its id and the version it left"""
+    if isinstance(rid, str) and REQUEST_ID.match(rid):
+        APPLIED[r.folder] = {"id": rid, "layer_version": layer_version(r)}
 
 
 def version_check(r, given):
@@ -2026,7 +2041,7 @@ def text_layer(kind, text, base):
     return entries, want, errors, warnings
 
 
-def put_text(r, body, version):
+def put_text(r, body, version, rid=None):
     """PUT /api/recipe/FOLDER/text: the result (a dict for the answer) or
     Refused; errors and warnings with their lines; version: the layer's the
     text was read with (version_check())"""
@@ -2050,8 +2065,10 @@ def put_text(r, body, version):
         # too: the reset or a change of the text replaces it)
         if canon(r.effective()[0]) == want:
             res["unchanged"] = True
+            applied_mark(r, rid)
             return res
         res["told"] = put_layer(r, entries)
+        applied_mark(r, rid)
     return res
 
 
@@ -3790,7 +3807,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise Refused(413, "Текст больше %d КБ: это не рецепт." % (TEXT_MAX >> 10))
                 raise
             r = recipe_of(folder)
-            res = put_text(r, body, self.headers.get(VERSION_HEADER))
+            res = put_text(r, body, self.headers.get(VERSION_HEADER), self.headers.get("X-Request-Id"))
         except TextRefused as e:
             return self.fail(400, "Текст не сохранён: " + str(e),
                              errors=[{"line": n, "text": t} for n, t in e.errors],
@@ -3839,6 +3856,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # (the forms' sections are in lower case, [env]'s too: the game's ini's alike)
                 entries = respell(layer_diff(desired, lower_sections(ini_sections(base))), desired, base, now)
                 told = put_layer(r, entries)
+                applied_mark(r, self.headers.get("X-Request-Id"))
         except Refused as e:
             return self.refused(e)
         st = games_json()
@@ -3854,6 +3872,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with RECIPE_LOCK:
                 version_check(r, self.headers.get(VERSION_HEADER))
                 told = put_layer(r, [])
+                applied_mark(r, self.headers.get("X-Request-Id"))
         except Refused as e:
             return self.refused(e)
         st = games_json()
