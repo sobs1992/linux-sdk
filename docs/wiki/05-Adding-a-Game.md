@@ -26,8 +26,8 @@ D3D8-игра, `games/pop/overlay/wine.ini` — стики как WASD и мыш
 
 ```ini
 name = Моя игра
-hint = A  клик    B  Esc    F5  свернуть    F6 (держать)  выйти
-hint.ru = A  клик    B  Esc    F5  свернуть    F6 (держать)  выйти
+hint = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
+hint.ru = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
 exe = Game.exe
 mode = 800x600
 scale = aspect

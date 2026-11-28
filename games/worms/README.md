@@ -55,7 +55,8 @@ menu entry.
   button closes an open weapons panel, as the game's B would.
 - **Options screen.** The main menu's fourth tile (Options) shows a
   white page with only its edit fields drawn (an MFC dialog, `+dialog`
-  lists its owner-drawn buttons); F6 (hold) is the way out. Not solved.
+  lists its owner-drawn buttons); the way out is closing the game (F6, the
+  quick menu's "Close the game", or X on its minimised tile). Not solved.
   Verified 2026-11-22 on unit 1 from the buttons alone: title, single
   player, quick game, firing with power, weapons panel, Quit The Game ->
   Yes back to the menus. A match takes 30-90 s to load (the cake).
