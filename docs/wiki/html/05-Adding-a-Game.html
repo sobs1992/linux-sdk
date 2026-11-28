@@ -46,8 +46,6 @@ D3D8-игра, <code>games/pop/overlay/wine.ini</code> — стики как WAS
 <code>games/hota/overlay/wine.ini</code> — курсор и прокрутка карты) и образец со всеми
 ключами <code>apps/bare_app/ports/wine/wine.ini</code>. Минимум:</p>
 <pre><code class="language-ini">name = Моя игра
-hint = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
-hint.ru = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
 exe = Game.exe
 mode = 800x600
 scale = aspect
@@ -131,7 +129,8 @@ scripts/ogu-ctl.py wfmove:400,240 wclick wkey:esc quit-game
 </code></pre>
 <p><code>--reuse</code> не пересобирает остальные игры, <code>--board</code> кладёт строки <code>data</code> на
 <code>/data</code> по ssh. Карта — в картридере или через экран «USB-диск». Смотрите
-<code>/var/log/bare_app.log</code> на плате: туда идёт вывод Wine. Первый запуск после
+<code>/data/logs/&lt;игра&gt;/1.log</code> на плате: туда идёт вывод Wine (журнал запуска,
+три последних запуска). Первый запуск после
 пересборки Wine падает один раз и может сбросить настройки — это известно.</p>
 <h3 id="6">6. Записать</h3>
 <p>Строка в списке игр <code>games/README.md</code>, <code>games/&lt;id&gt;/README.md</code> с тем, что
@@ -246,7 +245,7 @@ height</code>, строка <code>stride</code>) → <code>game_link_publish()</
 </tr>
 <tr>
 <td><code>src/gui/view/core/i18n.h</code>, <code>i18n.c</code></td>
-<td><code>S_MYGAME</code>, <code>S_MYGAME_HINT</code> на английском и русском</td>
+<td><code>S_MYGAME</code> на английском и русском</td>
 </tr>
 <tr>
 <td><code>configs/ogu_defconfig</code>, <code>oga_defconfig</code></td>
@@ -281,7 +280,7 @@ height</code>, строка <code>stride</code>) → <code>game_link_publish()</
 <li>[ ] игра запускается из меню с <code>/games</code> <strong>только для чтения</strong> и после «холодного» старта (новый префикс Wine, пустой <code>/data/&lt;id&gt;</code>)</li>
 <li>[ ] сохранение и загрузка работают, файлы оказались на <code>/data</code></li>
 <li>[ ] F5 сворачивает и возвращает, F6 закрывает, выход через меню игры — код 0</li>
-<li>[ ] <code>hint.ru</code> и <code>[labels.ru]</code> заполнены, экран «Управление» показывает подписи</li>
+<li>[ ] <code>[labels]</code> и <code>[labels.ru]</code> заполнены, экран «Управление» показывает подписи (ключей <code>hint</code>, <code>hint.ru</code> больше нет: подсказки при запуске игры нет)</li>
 <li>[ ] <code>cover.png</code> квадратная и не «мыльная» (240×240 из картинки не меньше)</li>
 <li>[ ] FPS посмотрен монитором (F5 удерживать) и записан в README игры</li>
 <li>[ ] <code>games/README.md</code>, манифест, <code>games/&lt;id&gt;/README.md</code> обновлены</li>

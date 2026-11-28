@@ -331,7 +331,6 @@ args = +set fs_basepath {dir} +set fs_savepath {data} +set r_fullscreen 1 +set r
 needs = base/_common.resources
 gamepad = f1=start, f2=none, f3=none, f4=back
 keys = f2=F9, f3=F5
-hint.ru = R1  огонь    L1  перезарядка  ...  F5  свернуть    F6  быстрое меню
 scale = fit
 fps = 0
 fps_limit = 60
@@ -380,7 +379,7 @@ invalid»); его записывает установщик DVD.</p>
 <h2 id="c">Путь C: свой движок</h2>
 <p>Игра линкует <code>game_ipc_client.h</code> и ведёт цикл «принять кнопки → нарисовать кадр
 размера слоя → опубликовать». В bare_app — <code>src/games/&lt;игра&gt;.c</code> со <code>struct
-game_def</code> (<code>missing</code>, <code>start</code>, подсказка, громкость), строка в <code>games.c</code>, символ в
+game_def</code> (<code>missing</code>, <code>start</code>, громкость, подписи кнопок), строка в <code>games.c</code>, символ в
 <code>Kconfig</code>, <code>add_if()</code> в CMake, строки <code>i18n</code>. В SDK — пакет движка с патчем
 «платформа bare_app» и опция в <code>package/bare-app/Config.in</code>. Образцы:
 <code>tests/fake_game.c</code> (минимум), <code>ports/doom/doom_main.c</code>, патч <code>vcmi/0001</code>,

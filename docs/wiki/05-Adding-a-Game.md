@@ -26,8 +26,6 @@ D3D8-игра, `games/pop/overlay/wine.ini` — стики как WASD и мыш
 
 ```ini
 name = Моя игра
-hint = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
-hint.ru = A  клик    B  Esc    F5  свернуть    F6  быстрое меню
 exe = Game.exe
 mode = 800x600
 scale = aspect
@@ -234,7 +232,7 @@ height`, строка `stride`) → `game_link_publish()`. Кадры, кото�
 | `src/games/games.c` | `extern` + `&game_mygame,` под `#ifdef CONFIG_GAME_MYGAME` в порядке меню |
 | `Kconfig` | `GAME_MYGAME` с `select GAMES`, `GAME_MYGAME_PROGRAM` и пути данных |
 | `CMakeLists.txt` | `add_if(CONFIG_GAME_MYGAME src/games/mygame.c)` |
-| `src/gui/view/core/i18n.h`, `i18n.c` | `S_MYGAME`, `S_MYGAME_HINT` на английском и русском |
+| `src/gui/view/core/i18n.h`, `i18n.c` | `S_MYGAME` на английском и русском |
 | `configs/ogu_defconfig`, `oga_defconfig` | `CONFIG_GAME_MYGAME=y` для сборки без Buildroot |
 | `src/platforms/*.c` | при необходимости `"mygame.ключ=значение"` в `game_opts` (как `homm3.view=fit`) |
 
@@ -267,7 +265,7 @@ height`, строка `stride`) → `game_link_publish()`. Кадры, кото�
 - [ ] игра запускается из меню с `/games` **только для чтения** и после «холодного» старта (новый префикс Wine, пустой `/data/<id>`)
 - [ ] сохранение и загрузка работают, файлы оказались на `/data`
 - [ ] F5 сворачивает и возвращает, F6 закрывает, выход через меню игры — код 0
-- [ ] `hint.ru` и `[labels.ru]` заполнены, экран «Управление» показывает подписи
+- [ ] `[labels]` и `[labels.ru]` заполнены, экран «Управление» показывает подписи (ключей `hint`, `hint.ru` больше нет: подсказки при запуске игры нет)
 - [ ] `cover.png` квадратная и не «мыльная» (240×240 из картинки не меньше)
 - [ ] FPS посмотрен монитором (F5 удерживать) и записан в README игры
 - [ ] `games/README.md`, манифест, `games/<id>/README.md` обновлены
