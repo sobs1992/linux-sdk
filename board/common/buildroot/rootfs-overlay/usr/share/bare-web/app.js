@@ -1100,7 +1100,7 @@ function buildHint(ru) {
     if (!l) continue;
     (/^f\d$/.test(c.key) ? second : first).push((ru ? c.ru : c.en) + "  " + l);
   }
-  second.push(ru ? "F5  свернуть    F6  меню" : "F5  minimise    F6  menu");
+  second.push(ru ? "F5  свернуть    F6  быстрое меню" : "F5  minimise    F6  quick menu");
   return first.join("    ") + "\\n" + second.join("    ");
 }
 
@@ -1146,7 +1146,7 @@ function controlsTab() {
   return [
     h("p", { class: "hint" }, "Действие: клавиша (esc, enter, ctrl+s — вместе через +), мышь (lbutton, rbutton, " +
       "wheelup…), кнопка геймпада (pad_a…), magnify (лупа) или none. Подписи показываются на экране «Управление» " +
-      "приставки (X на плитке игры). Пустое поле — правки нет: действует то, что написано в нём серым " +
+      "приставки в опциях игры (Y на плитке игры). Пустое поле — правки нет: действует то, что написано в нём серым " +
       "(значение рецепта или, если в рецепте ключа нет, умолчание). Весь рецепт текстом — на вкладке «Файл»."),
     h("table", { class: "ctl resp form" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
       h("th", null, "Подпись (рус.)"), h("th", null, "Подпись (англ.)"), h("th", null, "У игрока")), rows),
@@ -1279,7 +1279,7 @@ const STREAM_NO_FRAME_MS = 8000;	// no picture in that time: back to snapshots
 // why the stream has none of the game's sound (state.json stream.sound false):
 // a game takes the sound's way when it starts (bare_app audio/route.h)
 const SOUND_LATE = "Звука нет: игра запущена до включения потока. Перезапустите игру; чтобы звук был в потоке " +
-  "сразу, включите на приставке настройку «Трансляция (RTSP)» (Настройки → Интернет).";
+  "сразу, включите на приставке настройку «Трансляция (RTSP)» (Настройки → Wi-Fi).";
 
 function checkTab() {
   const img = h("img", { class: "shot", alt: "экран приставки" });
@@ -2109,7 +2109,7 @@ async function updateState() {
     const run = s.ab.running;
     const other = run === "a" ? "b" : "a";
     const v = s.versions || {};
-    box.replaceChildren(card("Установлена (работает)", run ? (v[run] || "?") : "не из слота A/B"),
+    box.replaceChildren(card("Установлена (работает)", run ? (v[run] || "?") : "не из копии A или B"),
       card("Запасная", v[other] === null && s.busy ? "идёт обновление…" : (v[other] || "нет")));
     if (s.ab.ab_try && s.ab.ab_try !== "none" && s.ab.ab_try !== run)
       box.append(card("После перезагрузки", "запустится " + (v[s.ab.ab_try] || "запасная система")));

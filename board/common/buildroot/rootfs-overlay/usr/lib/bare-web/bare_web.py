@@ -3673,7 +3673,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             st = ab_state()
             run_slot = st.get("running")
             if run_slot not in ("a", "b"):
-                return self.fail(400, "Система работает не из слота A/B.")
+                return self.fail(400, "Система работает не из копии A или B.")
             other = "b" if run_slot == "a" else "a"
             rc, v, _ = run([AB_STATE, "version", other], timeout=30)
             if rc or not v.strip():
