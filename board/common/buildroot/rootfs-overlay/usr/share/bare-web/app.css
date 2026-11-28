@@ -76,7 +76,7 @@ tr:last-child td { border-bottom: none; }
 td .button, td button { padding: 2px 10px; font-size: 13px; margin: 0 4px 4px 0; }
 .logview { margin-top: 16px; }
 .logview pre { background: #10141c; color: #d6dbe4; padding: 12px; border-radius: 8px; overflow: auto;
-  max-height: 70vh; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; }
+  max-height: 70vh; font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre; }
 /* the workshop and the check of a game */
 .tabs { display: flex; gap: 4px; margin: 12px 0; border-bottom: 1px solid var(--line); }
 .tabs .tab { background: none; color: var(--fg); border: none; border-bottom: 3px solid transparent;
@@ -123,6 +123,12 @@ td.acts .del { margin-top: 8px; }
 button.log.on { background: var(--accent); color: #fff; }
 tr.logrow > td { background: #f6f8fb; padding: 8px 10px 12px; }
 tr.logrow .logview { margin-top: 0; }
+/* the log under its game's row as wide as the table and never wider: no width of
+   its own in the table's layout (width 0), the cell's whole width (min-width); its
+   long lines scroll inside it, unbroken */
+tr.logrow .logview { width: 0; min-width: 100%; }
+tr.logrow .row-head { flex-wrap: wrap; }
+tr.logrow h3 { overflow-wrap: anywhere; }
 tr.logrow h3 { margin: 4px 0; font-size: 15px; }
 td .button.secondary, td button.secondary { white-space: nowrap; }
 /* the File tab: the recipe's text with its line numbers */
