@@ -76,7 +76,9 @@ password (Wi-Fi is later, with a PIN on the screen).
                                    X-Layer-Version = GET's layer_version, the
                                    layer the page read; another one now: 409
                                    {code: changed, layer_version, layer_text},
-                                   nothing written; none: 428)
+                                   nothing written; none: 428; X-Request-Id: the
+                                   id of a change that went through is kept
+                                   with the version it left, GET's last_applied)
   POST /api/recipe/FOLDER/adopt-controls  the player's buttons (controls.<key>)
                                    into the layer's [keys] and [labels], then
                                    dropped from bare_app.conf (import-settings)
