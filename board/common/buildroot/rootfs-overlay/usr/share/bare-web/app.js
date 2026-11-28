@@ -142,31 +142,40 @@ async function mayLeave() {
 
 function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
 
-// The tab's history holds only the addresses shown, in their order: each entry
-// shown is given its place (history.state.i: one more than the entry it came
-// from, or its own when it is gone back or forward to). A way off a recipe
-// that stays (the answer «Остаться», a refused save) undoes that very move by
-// history.go(): a new entry (a link, a menu item, an address typed: no place
-// yet): one back; back or forward: as far the other way. No entry is rewritten
-// into another address; the move back is the recipe's own address again,
-// shown as a change of its tab (nothing read again, nothing lost).
+// The tab's history holds only the addresses shown, in their order. A way off
+// a recipe that stays (the answer «Остаться», a refused save) undoes that very
+// move by history.go(): a new entry (a link, a menu item, an address typed):
+// one back; back or forward: as far the other way. The move is the Navigation
+// API's where the browser has one (Chrome, Edge: its "navigate" event, right
+// for any entry, also one the browser made without telling the page: the same
+// address entered again replaces its entry and fires no hashchange); else each
+// entry shown is given its place (history.state.i: one more than the entry it
+// came from, or its own when gone back or forward to). No entry is rewritten
+// into another address; the move back is the recipe's own address again, shown
+// as a change of its tab (nothing read again, nothing lost).
 let histIndex = 0;	// the place of the entry shown
+let navMove = null;	// the last move (Navigation API): +n/-n back or forward, 1 a new entry, 0 none
 let leaving = false;	// a way off a recipe being asked about: other changes meanwhile wait
 function placeOfEntry() { const s = history.state; return s && typeof s.i === "number" ? s.i : null; }
 if (placeOfEntry() === null) history.replaceState({ i: 0 }, "", location.href);
 histIndex = placeOfEntry();
+if (window.navigation && navigation.currentEntry)
+  navigation.addEventListener("navigate", e => {
+    navMove = e.navigationType === "traverse" ? e.destination.index - navigation.currentEntry.index :
+      e.navigationType === "push" ? 1 : 0;
+  });
 
 async function show() {
   if (leaving) return;
   // off the recipe of a game (another page, another game: a menu item, a
   // link, an address typed, back or forward) with unsaved changes: asked first
-  const prev = shownHash, cur = placeOfEntry();
+  const prev = shownHash, cur = placeOfEntry(), move = navMove;
   if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
     leaving = true;
     let go;
     try { go = await mayLeave(); } finally { leaving = false; }
     if (!go) {
-      const steps = cur === null ? -1 : histIndex - cur;
+      const steps = move ? -move : cur === null ? -1 : histIndex - cur;
       if (steps) history.go(steps);
       return;
     }
