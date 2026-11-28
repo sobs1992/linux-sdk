@@ -74,64 +74,254 @@ function say(err) {
   banner(err.message || String(err), true);
 }
 
+// a window of the page over it (not window.confirm): its title, its text
+// (nodes), its buttons [{label, value, cls, focus}]; the value of the button
+// pressed, null for Esc, a click beside it or another page (the address
+// changed: back, forward): no window stays over a page it was not asked on.
+// The focus starts on the button with focus (the safe one: "Отмена").
+function ask(title, body, buttons) {
+  return new Promise(resolve => {
+    const back = h("div", { class: "modal-back" });
+    const was = document.activeElement;
+    let open = true;
+    const gone = () => { if (!asking) end(null); };	// (the question of a way off stays: moves change its target)
+    const end = v => {
+      if (!open) return;
+      open = false;
+      back.remove();
+      document.removeEventListener("keydown", key, true);
+      window.removeEventListener("hashchange", gone);
+      if (was && was.focus) was.focus();
+      resolve(v);
+    };
+    window.addEventListener("hashchange", gone);
+    if (typeof W === "object" && W.result) { W.result = false; banner(""); }	// a save's result: not over a new question
+    const btns = buttons.map(b => h("button", { class: b.cls || null, type: "button", onclick: () => end(b.value) }, b.label));
+    const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "modal-title" },
+      h("h2", { id: "modal-title" }, title), h("div", { class: "modal-body" }, body), h("div", { class: "actions" }, btns));
+    const key = e => {
+      if (e.key === "Escape") { e.preventDefault(); end(null); }
+      else if (e.key === "Tab") {	// the focus stays in the window
+        const i = btns.indexOf(document.activeElement);
+        e.preventDefault();
+        btns[(i + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus();
+      }
+    };
+    back.addEventListener("mousedown", e => { if (e.target === back) end(null); });
+    back.append(box);
+    document.body.append(back);
+    document.addEventListener("keydown", key, true);
+    (btns[buttons.findIndex(b => b.focus)] || btns[0]).focus();
+  });
+}
+
+// A button whose action changes something on the device: its handler wrapped,
+// so that while its request is on its way the button is off and a second click
+// or Enter sends nothing; on again after the answer, whatever it was.
+function guard(fn) {
+  return async function (e) {
+    const b = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget : null;
+    if (b && b.dataset.busy) return;	// (not .disabled: the handler may turn buttons off itself)
+    if (b) { b.dataset.busy = "1"; b.setAttribute("aria-disabled", "true"); }
+    try { return await fn.call(this, e); } finally {
+      if (b) { delete b.dataset.busy; b.removeAttribute("aria-disabled"); }
+    }
+  };
+}
+
 // ---- pages ------------------------------------------------------------------
 
 const pages = {};
 let timer = null;
+let shownHash = null;
+let carryBanner = null;	// the result of a save made on the way off a page: shown on the next one
 
-function show() {
+// leaving a page that has unsaved edits (a game's recipe): asked first; false: stay
+async function mayLeave() {
+  return typeof gameMayLeave === "function" ? gameMayLeave() : true;
+}
+
+function gameOf(hash) { return (hash || "").split("/").slice(0, 2).join("/"); }
+
+// The tab's history holds only the addresses shown, in their order. While the
+// recipe of a game is shown its entry is the recipe's place. A way off it with
+// unsaved changes asks once: moves meanwhile (back, forward, a menu item, an
+// address typed) open no second question and close none; the answer is about
+// the last one (where the address is when it is answered). «Остаться» (and a
+// refused save) brings the address back to the recipe's place itself, however
+// far the moves went: history.go(the recipe's place − the place now); its own
+// way back is no way off. A move that dropped the recipe's entry (a new entry
+// after going back) leaves its place to an address never shown: that entry
+// becomes the recipe's again (replaceState). One way for every browser; the
+// places come from the Navigation API where there is one (an entry's index,
+// the recipe's entry found by its key: right also for an entry the browser
+// replaced without a hashchange, and in a full history: Chrome keeps 50), else
+// from the number each entry passed is given (history.state.i).
+let lastSeen = 0;	// the place of the entry the address was last on (no Navigation API)
+let recipeAt = null;	// the recipe shown: {hash, key (Navigation API), i}
+let asking = false;	// the question of a way off is open: moves meanwhile change its target only
+let returning = null;	// the address our own history.go() is bringing back
+const NAV = !!(window.navigation && navigation.currentEntry);
+function placeOfEntry() { const s = history.state; return s && typeof s.i === "number" ? s.i : null; }
+
+// the place of the entry the address is on now (each entry passed is given its number)
+function placeNow() {
+  let i = placeOfEntry();
+  if (i === null) {	// a new entry (pushed from the last one seen)
+    i = lastSeen + 1;
+    history.replaceState({ i }, "", location.href);
+  }
+  lastSeen = i;
+  return NAV ? navigation.currentEntry.index : i;
+}
+
+// the recipe's place now (null: its entry is no more: the number it had)
+function recipePlace() {
+  if (NAV && recipeAt.key) {
+    const k = navigation.entries().findIndex(e => e.key === recipeAt.key);
+    if (k >= 0) return k;
+    return navigation.currentEntry.index - (lastSeen - recipeAt.i);
+  }
+  return recipeAt.i;
+}
+
+// back on the recipe's place: the address the recipe's again (its entry, or the
+// entry never shown that took its place)
+function backToRecipe() {
+  const steps = recipePlace() - placeNow();
+  if (steps) {
+    returning = recipeAt.hash;
+    history.go(steps);
+  } else if (gameOf(location.hash) !== gameOf(recipeAt.hash)) {
+    history.replaceState({ i: lastSeen }, "", recipeAt.hash);
+  }
+}
+
+placeNow();
+
+async function show() {
+  if (returning !== null) {	// our way back: on the recipe's place again
+    const r = returning;
+    returning = null;
+    placeNow();
+    if (gameOf(location.hash) !== gameOf(r)) history.replaceState({ i: lastSeen }, "", r);	// its entry no more: that place is the recipe's
+    return;
+  }
+  if (asking) { placeNow(); return; }	// the question open: its target is wherever the address is
+  // off the recipe of a game (another page, another game) with unsaved changes: asked first
+  const prev = shownHash;
+  if (prev !== null && prev.startsWith("#game/") && gameOf(location.hash) !== gameOf(prev)) {
+    placeNow();
+    asking = true;
+    let go;
+    try { go = await mayLeave(); } finally { asking = false; }
+    if (!go) { backToRecipe(); return; }
+    if (gameOf(location.hash) === gameOf(prev)) {	// back on the recipe meanwhile: nothing to leave
+      if (W.r) renderTab();
+      return;
+    }
+  }
+  placeNow();
+  shownHash = location.hash;
+  recipeAt = shownHash.startsWith("#game/") ?
+    { hash: shownHash, key: NAV ? navigation.currentEntry.key : null, i: lastSeen } : null;
   // #part, or #game/FOLDER: a game's page
   const [name, ...rest] = (location.hash || "#status").slice(1).split("/");
   const p = pages[name] ? name : "status";
   $$(".page").forEach(s => { s.hidden = s.id !== "page-" + p; });
-  $$("nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === "#" + (p === "game" ? "workshop" : p)));
-  banner("");
+  $$("nav a").forEach(a => {
+    const on = a.getAttribute("href") === "#" + (p === "game" ? "workshop" : p);
+    a.classList.toggle("on", on);
+    const nav = a.parentElement;	// the phone's menu: one row that scrolls, its page in sight
+    if (on && nav.scrollWidth > nav.clientWidth)
+      nav.scrollLeft = a.getBoundingClientRect().left - nav.getBoundingClientRect().left + nav.scrollLeft -
+        (nav.clientWidth - a.offsetWidth) / 2;
+  });
+  const same = p === "game" && prev !== null && gameOf(prev) === gameOf(location.hash);
+  if (!same) {
+    banner(carryBanner ? carryBanner.text : "", carryBanner && carryBanner.bad);
+    carryBanner = null;
+  }
   clearInterval(timer);
   timer = null;
-  stopCheck();
-  pages[p](decodeURIComponent(rest.join("/")));
+  if (!same) stopCheck();
+  pages[p](decodeURIComponent(rest.join("/")), same);
 }
 
 // ---- status -----------------------------------------------------------------
 
-function card(k, v, meter) {
-  return h("div", { class: "card" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v),
+// a card of the status: its name, its value (one line), a line under it, a meter
+// (sub: a line, or lines: each one line, none wraps)
+function card(k, v, meter, sub) {
+  return h("div", { class: "card" }, h("div", { class: "k" }, k), h("div", { class: "v", title: v }, v),
+    (Array.isArray(sub) ? sub : [sub]).filter(x => x).map(x => h("div", { class: "sub", title: x }, x)),
     meter === undefined ? null : h("div", { class: "meter" }, h("i", { style: "width:" + meter + "%" })));
 }
 
+// [free, "of total", used %]
 function room(r) {
-  if (!r) return ["—", undefined];
+  if (!r) return ["—", null, undefined];
   const used = r.total_mb ? Math.round((r.total_mb - r.free_mb) * 100 / r.total_mb) : 0;
-  return ["свободно " + mib(r.free_mb) + " из " + mib(r.total_mb), used];
+  return [mib(r.free_mb) + " свободно", "из " + mib(r.total_mb), used];
+}
+
+const SINK = { speaker: "динамик", headphones: "наушники", bt: "Bluetooth" };
+const AUDIO_OUT = { auto: "вывод звука: авто", speaker: "вывод звука: динамик", headphones: "вывод звука: наушники" };
+
+// the sound: where it is heard now (while bare_app says it: a game or the
+// stream runs), else the output chosen; the volumes of each sink below
+function soundCard(a) {
+  if (!a || (a.out === null && !a.now)) return card("Звук", "—", undefined, "bare_app не запущен");
+  const levels = Object.entries(a.levels || {}).map(([k, v]) => SINK[k] + " " + v + " %").join(" · ");
+  if (a.now && a.now.sink) {
+    const v = a.now.volume === null || a.now.volume === undefined ? "" : ", " + a.now.volume + " %";
+    return card("Звук сейчас", SINK[a.now.sink] + v, a.now.volume === null ? undefined : a.now.volume,
+      AUDIO_OUT[a.out] || null);
+  }
+  return card("Звук", (AUDIO_OUT[a.out] || "—").replace("вывод звука: ", ""), undefined,
+    levels ? "громкость: " + levels : null);
 }
 
 async function statusPage() {
+  let failed = false;	// the banner is this page's "no answer": cleared once it answers (no other's)
   const tick = async () => {
     let s;
-    try { s = await api("GET", "/api/status"); } catch (e) { return say(e); }
-    banner("");
+    try { s = await api("GET", "/api/status"); } catch (e) { failed = true; return say(e); }
+    if (failed) banner("");
+    failed = false;
     $("#unit").textContent = s.unit || "";
     const rel = s.release || {};
     const c = s.card || {};
-    const [cardText, cardUsed] = c.usb_disk ? ["отдана компьютеру как USB-диск", undefined] :
-      c.mounted ? room(c.room) : ["не вставлена", undefined];
-    const [dataText, dataUsed] = room(s.data);
+    const [cardText, cardSub, cardUsed] = c.usb_disk ? ["у компьютера", "отдана как USB-диск", undefined] :
+      c.mounted ? room(c.room) : ["не вставлена", null, undefined];
+    const [dataText, dataSub, dataUsed] = room(s.data);
     const b = s.battery || {};
-    let bat = b.capacity !== undefined ? b.capacity + " %" : "—";
-    if (b.status === "Charging") bat += ", заряжается";
-    else if (b.status === "Full") bat += ", заряжена";
-    else if (b.external) bat += ", питание по кабелю";
+    const bat = b.capacity !== undefined ? b.capacity + " %" : "—";
+    const batSub = b.status === "Charging" ? "заряжается" : b.status === "Full" ? "заряжена" :
+      b.external ? "питание по кабелю" : b.status === "Discharging" ? "от батареи" : null;
     const ab = s.ab || {};
-    const body = $("#status-body");
-    body.replaceChildren(
-      card("Система", (rel.BUILT || "?") + " " + (rel.SDK || "")),
-      card("Работает из части памяти", ab.running ? ab.running.toUpperCase() : "—"),
-      card("Карта игр", cardText, cardUsed),
-      card("Память приставки (/data)", dataText, dataUsed),
-      card("Батарея", bat, b.capacity),
-      card("Приставка", s.unit || "ogu"));
+    const run = s.running;
+    let now = run ? run.name : s.bare_app ? "игра не запущена" : "—";
+    let nowSub = run ? [run.minimized ? "свёрнута" : "идёт", run.fps !== null && run.fps !== undefined ?
+      String(run.fps).replace(".", ",") + " кадр/с" : null].filter(x => x).join(", ") :
+      s.bare_app ? "главный экран" : "bare_app не запущен";
     if (s.job && !s.job.ended)
-      body.append(card("Сейчас идёт", (s.job.kind === "update" ? "обновление " : "установка ") + s.job.title));
+      nowSub = ({ update: "идёт обновление ", delete: "идёт удаление " }[s.job.kind] || "идёт установка ") + s.job.title;
+    $("#status-body").replaceChildren(
+      card("Сейчас", now, undefined, nowSub),
+      card("Батарея", bat, b.capacity, batSub),
+      soundCard(s.audio),
+      card("Карта игр", cardText, cardUsed, cardSub),
+      card("Память приставки (/data)", dataText, dataUsed, dataSub),
+      card("Система", rel.BUILT || "?", undefined, ["SDK " + (rel.SDK || "?"), rel.BARE_APP ? "bare_app " + rel.BARE_APP : null]),
+      // the two copies of the system (the guide's «Обновление системы»: the one that runs and the spare one)
+      card("Работает копия системы", ab.running ? ab.running.toUpperCase() : "—", undefined,
+        ab.running ? "вторая — запасная" : null),
+      card("Приставка", s.unit || "ogu"));
+    const rec = s.recent || [];
+    $("#status-recent").replaceChildren(rec.length ? h("ul", { class: "recent" }, rec.map(g => h("li", null,
+      g.there ? h("a", { href: "#game/" + encodeURIComponent(g.id) }, g.name) : h("span", null, g.name),
+      h("span", { class: "small" }, when(g.time))))) : h("p", { class: "small" }, "Игры ещё не запускались."));
   };
   await tick();
   timer = setInterval(tick, 5000);
@@ -141,6 +331,7 @@ pages.status = statusPage;
 // ---- uploads ----------------------------------------------------------------
 
 const queue = [];
+let upNow = null;	// the upload on its way
 let uploading = false;
 
 function setupDrops() {
@@ -172,8 +363,83 @@ function setupDrops() {
   }
 }
 
+// UPLOAD-KIND-BEGIN (scripts/test-bare-web.py runs this part in node)
+// Where a file put into the install page's one field goes: {place: "install"
+// | "redist"}, {refuse: why, link}, or {ask: why, choices} (the page asks:
+// never a guess). name: the file's; batch: the names dropped with it; needs:
+// the files the games in the install folder lack (game-install scan's "need":
+// a name, "*" any text); there: the names in the install folder now.
+//   kind of file                       | with it (batch or install folder) | goes
+//   .upd / saves-*.zip / recipe-*.zip  | -                                 | refused, where it belongs said
+//   a name of "Не хватает файлов"       | -                                 | redist
+//   directx*redist*.exe                | -                                 | redist (game-install opens it there)
+//   setup_*.exe (GOG's installers)     | -                                 | install
+//   NAME.exe                           | NAME-N.bin                        | install
+//   NAME.exe                           | none of its .bin                  | asked: install / redist
+//   NAME-N.bin                         | NAME.exe                          | install
+//   .bin                               | no .exe it is part of             | asked: install / redist
+//   .dll .cab .ttf .ttc .otf .fon .ax .ocx | -                             | redist (install takes .exe and folders only)
+//   an archive, anything else          | -                                 | asked: redist / not uploaded
+const REDIST_EXT = /\.(dll|cab|ttf|ttc|otf|fon|ax|ocx)$/i;
+function globRe(p) {
+  return new RegExp("^" + p.toLowerCase().replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*/g, ".*") + "$");
+}
+function uploadKind(name, batch, needs, there) {
+  const low = name.toLowerCase();
+  const near = (batch || []).concat(there || []).map(b => b.toLowerCase());
+  if (/\.upd$/.test(low))
+    return { refuse: "Это файл обновления системы: его загружают на странице «Обновление системы».", link: "#update" };
+  if (/^saves-.+\.zip$/.test(low))
+    return { refuse: "Это копия сохранений: её загружают на странице «Сохранения».", link: "#saves" };
+  if (/^recipe-.+\.zip$/.test(low))
+    return { refuse: "Это рецепт, выгруженный из Мастерской: на приставку его не загружают, его разбирает " +
+      "scripts/recipe-import.py на компьютере в каталоге SDK." };
+  if ((needs || []).some(n => globRe(n.split("/").pop()).test(low))) return { place: "redist" };
+  if (/directx.*redist.*\.exe$/.test(low)) return { place: "redist" };
+  const which = "Это установщик игры (в install) или файл, который просит рецепт игры (в redist)?";
+  if (/\.bin$/.test(low)) {
+    const m = /^(.*)-\d+\.bin$/.exec(low);
+    if (m && near.includes(m[1] + ".exe")) return { place: "install" };
+    return { ask: "Рядом нет установщика (.exe), частью которого был бы этот файл. " + which,
+      choices: ["install", "redist"] };
+  }
+  if (/\.exe$/.test(low)) {
+    const stem = low.slice(0, -4);
+    if (/^setup_/.test(low) || near.some(b => b.startsWith(stem + "-") && /-\d+\.bin$/.test(b)))
+      return { place: "install" };
+    return { ask: "Это установщик игры или программа-установщик для Windows (например, библиотек)? " +
+      "Установщики игр кладутся в install, остальное — в redist.", choices: ["install", "redist"] };
+  }
+  if (REDIST_EXT.test(low)) return { place: "redist" };
+  if (/\.(zip|7z|rar|tar|gz|tgz|xz|iso)$/.test(low))
+    return { ask: "Приставка не распаковывает архивы игр: игру распакуйте на компьютере и скопируйте папку через " +
+      "«USB-диск». Если это файл, который просит рецепт игры (мод, перевод), его место — redist.", choices: ["redist"] };
+  return { ask: "Приставка не знает, что это за файл. Если его просит рецепт игры (список «Не хватает файлов»), " +
+    "его место — redist.", choices: ["redist"] };
+}
+// UPLOAD-KIND-END
+
+// the files the games in the install folder lack (the last scan's "need")
+let installNeeds = [], installThere = [];
+const PLACE_WORDS = { install: "Установщик игры (в install)", redist: "Файл для игр (в redist)" };
+
 function addFiles(place, list) {
   const box = $(".uploads[data-place=" + place + "]");
+  const batch = Array.from(list).map(f => f.name);
+  const add = (f, to, row) => {
+    // the same file to the same place again while it waits or goes: not twice
+    if (queue.concat(upNow ? [upNow] : []).some(q => q.place === to && q.file.name === f.name)) {
+      if (row) row.remove();
+      banner("Файл " + f.name + " уже в очереди загрузки.", true);
+      return;
+    }
+    const bar = h("div", { class: "meter" }, h("i", { style: "width:0%" }));
+    const state = h("span", { class: "state" }, "ждёт");
+    const r = h("div", { class: "up" }, h("div", { class: "name" }, h("span", null, f.name + " (" + mb(f.size) + ")" +
+      (place === "auto" ? " → " + to : "")), state), bar);
+    if (row) row.replaceWith(r); else box.append(r);
+    queue.push({ place: to, box: place, file: f, row: r, bar, state });
+  };
   for (const f of list) {
     if (place === "saves" && !/^saves-.+\.zip$/i.test(f.name)) {
       banner("Это не копия сохранений (saves-….zip): " + f.name, true);
@@ -183,11 +449,22 @@ function addFiles(place, list) {
       banner("Это не файл обновления (.upd): " + f.name, true);
       continue;
     }
-    const bar = h("div", { class: "meter" }, h("i", { style: "width:0%" }));
-    const state = h("span", { class: "state" }, "ждёт");
-    const row = h("div", { class: "up" }, h("div", { class: "name" }, h("span", null, f.name + " (" + mb(f.size) + ")"), state), bar);
+    if (place !== "auto") { add(f, place); continue; }
+    const k = uploadKind(f.name, batch, installNeeds, installThere);
+    if (k.place) { add(f, k.place); continue; }
+    if (k.refuse) {
+      box.append(h("div", { class: "up bad" }, h("div", { class: "name" }, h("span", null, f.name),
+        h("span", { class: "state" }, "не загружен")), h("div", { class: "small" }, k.refuse + " ",
+        k.link ? h("a", { href: k.link }, "Перейти") : null)));
+      continue;
+    }
+    // not sure: the page asks (the file waits; the others go meanwhile)
+    const row = h("div", { class: "up ask" }, h("div", { class: "name" }, h("span", null, f.name + " (" + mb(f.size) + ")"),
+      h("span", { class: "state" }, "куда положить?")), h("div", { class: "small" }, k.ask));
+    row.append(h("div", { class: "actions" }, k.choices.map(c => h("button", { class: "secondary", type: "button",
+      onclick: () => { add(f, c, row); pump(); } }, PLACE_WORDS[c])),
+    h("button", { class: "secondary", type: "button", onclick: () => row.remove() }, "Не загружать")));
     box.append(row);
-    queue.push({ place, file: f, row, bar, state });
   }
   pump();
 }
@@ -197,6 +474,7 @@ function pump() {
   if (uploading || !queue.length) return;
   uploading = true;
   const u = queue.shift();
+  upNow = u;
   const x = new XMLHttpRequest();
   const t0 = Date.now();
   x.open("PUT", (u.place === "saves" ? "/api/saves/upload/" : "/api/upload/" + u.place + "/") +
@@ -214,6 +492,7 @@ function pump() {
     u.state.textContent = text;
     if (ok) $("i", u.bar).style.width = "100%";
     uploading = false;
+    upNow = null;
     if (!queue.length) uploaded(u.place);
     pump();
   };
@@ -315,7 +594,7 @@ function entryBox(e) {
   }
   const go = h("button", { disabled: e.state === "installer" || (e.state === "unknown" && !exe) },
     e.state === "installed" ? "Установить заново" : "Установить");
-  go.onclick = async () => {
+  go.onclick = guard(async () => {
     const body = { path: e.path, replace: e.state === "installed", title: e.title };
     if (e.state === "installed" && !confirm("«" + e.title + "» уже есть на карте. Заменить её этой " +
         "копией? Сохранения игры останутся.")) return;
@@ -328,16 +607,16 @@ function entryBox(e) {
       follow({ id: r.job, kind: "install", title: e.title }, $("#install-job"), () => scanInstall());
       $$("#install-list button").forEach(b => { b.disabled = true; });
     } catch (err) { say(err); }
-  };
-  const del = h("button", { class: "danger" }, "Удалить");
-  del.onclick = async () => {
+  });
+  const del = h("button", { class: "danger" }, "Удалить из папки install");
+  del.onclick = guard(async () => {
     if (!confirm("Удалить «" + e.name + "» из папки install на карте игр? Установленные игры это не затронет.")) return;
     try {
       const r = await api("POST", "/api/install/remove", { path: e.path });
       banner(r.text);
       scanInstall();
     } catch (err) { say(err); }
-  };
+  });
   box.append(h("div", { class: "actions" }, go, del));
   return box;
 }
@@ -355,16 +634,19 @@ async function scanInstall() {
       list.replaceChildren();
       if (r.problem) { banner(r.problem, true); return; }
       if (!r.ok && r.error) banner(r.error, true);
+      installNeeds = r.entries.flatMap(e => e.need || []);
       if (!r.entries.length) list.append(h("p", { class: "small" }, "Пусто. Перетащите установщик игры выше."));
       for (const e of r.entries) list.append(entryBox(e));
       if (running && !running.ended) $$("#install-list button").forEach(b => { b.disabled = true; });
       $("#redist-list").textContent = r.redist && r.redist.length ? "В папке redist: " + r.redist.join(", ") : "";
-      const parts = (await api("GET", "/api/files/install")).files.filter(f => f.part);
+      const inInstall = (await api("GET", "/api/files/install")).files;
+      installThere = inInstall.filter(f => !f.part).map(f => f.name);
+      const parts = inInstall.filter(f => f.part);
       $("#install-parts").replaceChildren(...parts.map(f => {
-        const b = h("button", { class: "danger" }, "Удалить");
-        b.onclick = async () => {
+        const b = h("button", { class: "danger" }, "Удалить недогруженный файл");
+        b.onclick = guard(async () => {
           try { await api("DELETE", "/api/files/install/" + encodeURIComponent(f.name)); scanInstall(); } catch (err) { say(err); }
-        };
+        });
         return h("div", { class: "entry" }, h("div", { class: "meta" }, "Недогруженный файл " + f.name +
           " (" + mb(f.size) + "): загрузка оборвалась. Загрузите файл снова или удалите его."), b);
       }));
@@ -385,8 +667,42 @@ pages.install = () => {
 
 // ---- games and logs ---------------------------------------------------------
 
+// the log open on the games' page: {id, n} (one at a time, under its game's row);
+// its view moves into the table (out of the document while the table is made anew)
+let logOpen = null;
+const logView = document.getElementById("log-view");
+
+function closeLog() {
+  const v = logView;
+  logOpen = null;
+  v.hidden = true;
+  const row = v.closest("tr.logrow");
+  $("#page-games").append(v);	// out of the table: its row goes
+  if (row) row.remove();
+  $$("#games-list button.log").forEach(b => b.classList.remove("on"));
+}
+
+// the log view right under the row of its game (rows made anew keep it)
+function placeLog() {
+  const v = logView;
+  if (!logOpen) return;
+  const tr = $$("#games-list tr[data-id]").find(r => r.dataset.id === logOpen.id);
+  if (!tr) return closeLog();
+  let row = v.closest("tr.logrow");
+  if (!row || row.previousElementSibling !== tr) {
+    if (row) row.remove();
+    row = h("tr", { class: "logrow" }, h("td", { colspan: "4" }));
+    tr.after(row);
+    row.firstChild.append(v);
+  }
+  $$("#games-list button.log").forEach(b => b.classList.toggle("on", b.dataset.id === logOpen.id && +b.dataset.n === logOpen.n));
+}
+
+// a log button: opens its log under its game (another one closes), pressed
+// again closes it
 async function openLog(g, n) {
-  const v = $("#log-view");
+  if (logOpen && logOpen.id === g.id && logOpen.n === n) return closeLog();
+  const v = logView;
   try {
     const r = await fetch("/api/logs/" + encodeURIComponent(g.id) + "/" + n);
     if (!r.ok) throw new Error("Журнала нет.");
@@ -394,9 +710,12 @@ async function openLog(g, n) {
   } catch (e) { return say(e); }
   $("#log-title").textContent = g.name + ": журнал " + n + (n === 1 ? " (последний запуск)" : "");
   $("#log-download").href = "/api/logs/" + encodeURIComponent(g.id) + "/" + n + "?download=1";
+  logOpen = { id: g.id, n };
   showHeal(g, n);
   v.hidden = false;
-  v.scrollIntoView({ behavior: "smooth" });
+  placeLog();
+  const top = v.closest("tr").previousElementSibling.getBoundingClientRect().top;
+  if (top < 0 || top > innerHeight * 0.6) v.closest("tr").previousElementSibling.scrollIntoView({ behavior: "smooth" });
 }
 
 // what the device can fix of a Windows game's last launch (stage 8): a library
@@ -411,10 +730,10 @@ async function showHeal(g, n) {
   if (!r.suggestions.length) return;
   const note = h("div", { class: "small" });
   const run = h("button", { class: "secondary", hidden: true }, "Запустить игру ещё раз");
-  run.onclick = async () => {
+  run.onclick = guard(async () => {
     try { await api("POST", "/api/game/" + encodeURIComponent(g.folder) + "/launch"); note.textContent = "Игра запускается на приставке."; }
     catch (e) { say(e); }
-  };
+  });
   const buttons = r.suggestions.map(sg => {
     const b = h("button", null, "Исправить: " + sg.text);
     b.title = sg.line;
@@ -463,23 +782,29 @@ async function gamesPage() {
     try { r = await api("GET", "/api/games"); } catch (e) { return say(e); }
     if (r.problem) banner(r.problem, true);
     const rows = r.games.map(g => {
-      const logs = g.logs.map(l => h("button", { class: "secondary", onclick: () => openLog(g, l.n) }, "журнал " + l.n));
+      const logs = g.logs.map(l => h("button", { class: "secondary log", "data-id": g.id, "data-n": String(l.n),
+        onclick: () => openLog(g, l.n) }, "Журнал " + l.n));
       const note = h("div", { class: "small" });
-      const rep = h("button", { class: "secondary", onclick: () => makeReport(g.id, note) }, "отчёт");
+      const rep = h("button", { class: "secondary", onclick: guard(() => makeReport(g.id, note)) }, "Отчёт");
       // a game of its own folder on the card (not a built-in one): deleted as on the device
       const del = g.folder && g.kind !== "built-in" ?
-        h("button", { class: "danger", onclick: () => deleteGame(g, load) }, "удалить") : null;
-      return h("tr", null, h("td", null, g.name, h("div", { class: "small" }, g.folder ? "/games/" + g.folder : "")),
-        h("td", null, g.folder ? mb(g.size) : "—"), h("td", null, when(g.last)),
-        h("td", null, logs.length ? logs : h("span", { class: "small" }, "не запускалась"), rep, del, note));
+        h("button", { class: "danger", onclick: guard(() => deleteGame(g, load)) }, "Удалить игру") : null;
+      return h("tr", { "data-id": g.id }, h("td", { "data-label": "Игра" }, h("b", { class: "name" }, g.name),
+        h("div", { class: "small" }, g.folder ? "/games/" + g.folder : "")),
+        h("td", { "data-label": "Размер" }, g.folder ? mb(g.size) : "—"),
+        h("td", { "data-label": "Последний запуск" }, when(g.last)),
+        h("td", { class: "acts" }, h("div", { class: "logs" },
+          logs.length ? logs : h("span", { class: "small none" }, "не запускалась"), rep),
+        del ? h("div", { class: "del" }, del) : null, note));
     });
-    list.replaceChildren(h("table", null, h("tr", null, h("th", null, "Игра"), h("th", null, "Размер"),
-      h("th", null, "Последний запуск"), h("th", null, "Журналы")), rows));
+    list.replaceChildren(h("table", { class: "resp games" }, h("tr", null, h("th", null, "Игра"), h("th", null, "Размер"),
+      h("th", null, "Последний запуск"), h("th", null, "Журналы и действия")), rows));
+    placeLog();
     // the sizes are worked out on the device meanwhile
     if (r.games.some(g => g.folder && g.size === null) && ++tries < 30 && location.hash === "#games")
       setTimeout(load, 2000);
   };
-  $("#log-view").hidden = true;
+  closeLog();
   $("#games-job").hidden = true;
   list.replaceChildren(h("p", { class: "small" }, "Загружаю…"));
   load();
@@ -523,10 +848,11 @@ async function workshopPage() {
       return h("tr", { class: "link", onclick: go },
         h("td", null, h("a", { href: "#game/" + encodeURIComponent(g.id) }, g.name),
           h("div", { class: "small" }, g.folder ? "/games/" + g.folder : "")),
-        h("td", null, RECIPE_KIND[g.kind] || g.kind), h("td", null, edits), h("td", null, when(g.last)),
+        h("td", { "data-label": "Рецепт" }, RECIPE_KIND[g.kind] || g.kind), h("td", { "data-label": "Правки" }, edits),
+        h("td", { "data-label": "Последний запуск" }, when(g.last)),
         h("td", null, g.running ? h("span", { class: "tag new" }, "идёт сейчас") : ""));
     });
-    list.replaceChildren(shown.length ? h("table", null, h("tr", null, h("th", null, "Игра"), h("th", null, "Рецепт"),
+    list.replaceChildren(shown.length ? h("table", { class: "resp" }, h("tr", null, h("th", null, "Игра"), h("th", null, "Рецепт"),
       h("th", null, "Правки"), h("th", null, "Последний запуск"), h("th", null, "")), rows) :
       h("p", { class: "small" }, games.length ? "Ничего не нашлось." : "Игр нет."));
   };
@@ -545,7 +871,8 @@ pages.workshop = workshopPage;
 
 const W = { folder: null, r: null, schema: null, edits: {}, tab: "controls", hintTouched: false, stop: [] };
 const LISTS = ["reg", "modes", "saves", "needs"];
-const TABS = { controls: "Управление", screen: "Экран", fine: "Тонкое", check: "Проверка", export: "Экспорт" };
+const TABS = { controls: "Управление", screen: "Экран", fine: "Дополнительно", file: "Файл", check: "Проверка",
+  export: "Экспорт" };
 const GROUPS = { key: "клавиша", mouse: "мышь", pad: "геймпад", special: "особое" };
 
 function isList(sec, key) { return sec === "" && LISTS.includes(key); }
@@ -565,7 +892,7 @@ function setEdit(sec, key, v) {
   if (v === undefined) {
     if (W.edits[sec]) { delete W.edits[sec][key]; if (!Object.keys(W.edits[sec]).length) delete W.edits[sec]; }
   } else (W.edits[sec] = W.edits[sec] || {})[key] = v;
-  dirty(true);
+  note();
   renderEdits();
 }
 function savedVal(sec, key) { const s = (W.r.layer || {})[sec]; return s ? s[key] : undefined; }
@@ -580,8 +907,9 @@ function tabOf(sec, key) {
   return "fine";
 }
 
-// its tab opened, its field focused (its block of "Тонкое" opened, the search there cleared)
-function focusKey(sec, key) {
+// its tab opened, its field focused (its block of "Дополнительно" opened, the search there cleared)
+async function focusKey(sec, key) {
+  if (!(await leaveTab())) return;
   W.tab = tabOf(sec, key);
   if (W.tab === "fine") { W.fineQuery = ""; W.fineOnly = false; (W.fineOpen = W.fineOpen || {})[blockOf(sec, key)] = true; }
   renderTab();
@@ -615,7 +943,7 @@ function renderEdits() {
     const ev = editVal(sec, key), sv = savedVal(sec, key);
     const unsaved = !sameVal(ev, sv);
     const name = (sec ? "[" + sec + "] " : "") + key;
-    const what = ev === undefined ? " — вернётся как в рецепте" :
+    const what = ev === undefined ? " — вернётся значение рецепта" :
       ev === "" || (Array.isArray(ev) && !ev.length) ? " — убран из рецепта" : " = " + shown(ev);
     // a field to go to: an edit, a key of the schema or of the recipe (a key known
     // to neither, taken away by its cross, has none until it is saved)
@@ -624,7 +952,7 @@ function renderEdits() {
       field ? h("a", { href: "#", onclick: e => { e.preventDefault(); focusKey(sec, key); } }, h("code", null, name)) :
         h("code", null, name), what,
       unsaved ? h("span", { class: "small" }, " (не сохранено)") : null,
-      ev === undefined ? null : h("button", { class: "x", title: "как в рецепте", "aria-label": "как в рецепте",
+      ev === undefined ? null : h("button", { class: "x", title: "вернуть значение рецепта", "aria-label": "вернуть значение рецепта",
         onclick: () => { setEdit(sec, key, undefined); renderTab(); } }, "×"));
   };
   box.replaceChildren(h("div", { class: "row-head" }, h("h3", null, "Мои правки")),
@@ -703,8 +1031,12 @@ function editor(sec, key, opts) {
   };
   let input;
   const changed = v => { check(v); setEdit(sec, key, v); if (opts.onchange) opts.onchange(v); };
+  // what the key is without an edit: the recipe's value, else the default
+  const dv0 = defVal(sec, key);
+  const keep = bv !== undefined && !(Array.isArray(bv) && !bv.length) ? shown(bv) + " (из рецепта)" :
+    dv0 !== undefined ? shown(dv0) + " (по умолчанию)" : "не задан";
   if (list) {
-    input = h("textarea", { rows: 2, placeholder: "как в рецепте" });
+    input = h("textarea", { rows: 2, placeholder: keep });
     input.value = Array.isArray(ev) ? ev.join("\n") : "";
     input.oninput = () => {
       const lines = input.value.split("\n").map(x => x.trim()).filter(x => x);
@@ -714,14 +1046,14 @@ function editor(sec, key, opts) {
     let vals = e.values || [];
     if (e.type === "stick") vals = (W.schema.actions || []).filter(a => a.group === "stick" && (a.takes || []).includes(key)).map(a => a.name);
     if (e.type === "bool") vals = ["yes", "no"];
-    input = h("select", null, h("option", { value: "\u0001" }, "как в рецепте"),
+    input = h("select", null, h("option", { value: "\u0001" }, keep),
       vals.map(v => h("option", { value: v }, v)));
     input.value = ev === undefined || ev === "" ? "\u0001" : ev;
     if (ev !== undefined && ev !== "" && !vals.includes(ev)) input.append(h("option", { value: ev }, ev));
     input.value = ev === undefined || ev === "" ? "\u0001" : ev;
     input.onchange = () => changed(input.value === "\u0001" ? (drop.checked ? "" : undefined) : input.value);
   } else {
-    input = h("input", { type: "text", placeholder: "как в рецепте", list: e.type === "keys" ? "actions-list" : null });
+    input = h("input", { type: "text", placeholder: keep, title: keep, list: e.type === "keys" ? "actions-list" : null });
     input.value = ev === undefined ? "" : ev;
     input.oninput = () => changed(input.value.trim() === "" ? (drop.checked ? "" : undefined) : input.value.trim());
   }
@@ -732,7 +1064,9 @@ function editor(sec, key, opts) {
     if (drop.checked) { if (input.tagName === "SELECT") input.value = "\u0001"; else input.value = ""; changed(list ? [] : ""); }
     else changed(undefined);
   };
-  const dropBox = bv !== undefined ? h("label", { class: "small drop-key" }, drop, " убрать из рецепта") : null;
+  const dropBox = bv !== undefined ? h("label", { class: "small drop-key", title: "строка «" + key +
+    " =» в правках: ключ рецепта не действует" + (dv0 !== undefined ? ", действует умолчание " + shown(dv0) : "") },
+  drop, " удалить ключ") : null;
   if (ev !== undefined && ev !== "") check(ev);
   const dv = defVal(sec, key);
   input.classList.add("edit");
@@ -766,7 +1100,7 @@ function buildHint(ru) {
     if (!l) continue;
     (/^f\d$/.test(c.key) ? second : first).push((ru ? c.ru : c.en) + "  " + l);
   }
-  second.push(ru ? "F5  свернуть    F6 (держать)  выход" : "F5  minimise    F6 (hold)  quit");
+  second.push(ru ? "F5  свернуть    F6  меню" : "F5  minimise    F6  menu");
   return first.join("    ") + "\\n" + second.join("    ");
 }
 
@@ -775,7 +1109,7 @@ function hintBox() {
   const fill = () => {
     box.replaceChildren(h("h3", null, "Подсказка при старте"),
       h("p", { class: "small" }, "Собирается из подписей сама, пока вы её не правили. «\\n» — новая строка."),
-      h("table", null, ["hint.ru", "hint"].map(k => {
+      h("table", { class: "resp form" }, ["hint.ru", "hint"].map(k => {
         const ed = editor("", k, { onchange: () => { W.hintTouched = true; } });
         return h("tr", null, h("td", { class: "key" }, h("code", null, k)), h("td", null, ed));
       })),
@@ -804,16 +1138,17 @@ function controlsTab() {
       editor(sec, c.key, { onchange: () => W.regenHint && W.regenHint(false, sec === "labels.ru") });
     return h("tr", null,
       h("td", { class: "key" }, h("b", null, c.ru), c.note ? h("div", { class: "small" }, c.note) : null),
-      h("td", null, editor("keys", c.key, { onchange: () => { if (c.kind === "stick") renderTab(); } })),
-      h("td", null, label("labels.ru")), h("td", null, label("labels")),
-      h("td", { class: "small" }, playerOf(c.key)));
+      h("td", { "data-label": "Действие" }, editor("keys", c.key, { onchange: () => { if (c.kind === "stick") renderTab(); } })),
+      h("td", { "data-label": "Подпись (рус.)" }, label("labels.ru")), h("td", { "data-label": "Подпись (англ.)" }, label("labels")),
+      playerOf(c.key) ? h("td", { class: "small", "data-label": "У игрока" }, playerOf(c.key)) : h("td", { class: "small empty" }));
   });
   const pc = W.r.player_controls || {};
   return [
     h("p", { class: "hint" }, "Действие: клавиша (esc, enter, ctrl+s — вместе через +), мышь (lbutton, rbutton, " +
       "wheelup…), кнопка геймпада (pad_a…), magnify (лупа) или none. Подписи показываются на экране «Управление» " +
-      "приставки (X на плитке игры). Пустое поле — как в рецепте."),
-    h("table", { class: "ctl" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
+      "приставки (X на плитке игры). Пустое поле — правки нет: действует то, что написано в нём серым " +
+      "(значение рецепта или, если в рецепте ключа нет, умолчание). Весь рецепт текстом — на вкладке «Файл»."),
+    h("table", { class: "ctl resp form" }, h("tr", null, h("th", null, "Кнопка"), h("th", null, "Действие"),
       h("th", null, "Подпись (рус.)"), h("th", null, "Подпись (англ.)"), h("th", null, "У игрока")), rows),
     pc.value ? h("p", { class: "small" }, "Своя перестановка кнопок игрока на приставке: ", h("code", null, pc.value),
       ". Её можно перенести в рецепт кнопкой внизу.") : null,
@@ -824,7 +1159,7 @@ const SCREEN_KEYS = [["", "mode"], ["", "modes"], ["", "rows"], ["", "scale"], [
   ["keys", "cursor_speed"], ["", "fps_limit"], ["", "gamma"]];
 
 function screenTab() {
-  return [h("table", null, SCREEN_KEYS.map(([s, k]) => fieldRow(s, k)))];
+  return [h("table", { class: "resp form" }, SCREEN_KEYS.map(([s, k]) => fieldRow(s, k)))];
 }
 
 function envPresets() {
@@ -841,10 +1176,10 @@ function envPresets() {
 
 const OTHER = "\u0001other";	// the block of the keys the schema does not know
 
-// the block of "Тонкое" a key is in: its section, or OTHER
+// the block of "Дополнительно" a key is in: its section, or OTHER
 function blockOf(sec, key) { return schemaOf(sec, key) ? sec : OTHER; }
 
-// the keys of "Тонкое" by block, in the schema's order, the unknown ones last
+// the keys of "Дополнительно" by block, in the schema's order, the unknown ones last
 function fineKeys() {
   const list = W.r.kind === "native" ? W.schema.game : W.schema.wine;
   const shownKeys = new Set(W.r.kind === "native" ? [] : SCREEN_KEYS.map(x => x.join("/")));
@@ -885,7 +1220,7 @@ function fineTab() {
       if (!rows.length) continue;
       const title = b === OTHER ? "Прочее (ключей нет в схеме)" : b ? "[" + b + "]" : "Основные ключи (без раздела)";
       const d = h("details", null, h("summary", null, title, h("span", { class: "small" }, "  " + rows.length)),
-        h("table", null, rows.map(({ sec, key }) => fieldRow(sec, key))));
+        h("table", { class: "resp form" }, rows.map(({ sec, key }) => fieldRow(sec, key))));
       d.open = q ? true : W.fineOpen[b] !== undefined ? W.fineOpen[b] : keys.some(({ sec, key }) => set(sec, key));
       d.ontoggle = () => { if (!q) W.fineOpen[b] = d.open; };
       out.push(d);
@@ -1060,7 +1395,7 @@ function checkTab() {
         card("CPU игры", run && s.cpu_pct !== null ? s.cpu_pct + " % одного ядра" : "—"),
         card("GPU", run && s.gpu_pct !== null ? s.gpu_pct + " %" + (s.gpu_mhz ? ", " + s.gpu_mhz + " МГц" : "") : "—"),
         card("Память игры", run && s.mem_mb !== null ? s.mem_mb + " МБ" : "—"),
-        card("Поток", sm.running ? "зрителей " + sm.viewers + ", " + sm.kbps + " кбит/с" : "не идёт"));
+        card("Поток", sm.running ? "зрители: " + sm.viewers + ", " + sm.kbps + " кбит/с" : "не идёт"));
       // a game runs, the stream too, and its sound is not in it (an older
       // bare_app says nothing of it: no line)
       soundWhy = run && sm.running && sm.sound === false ? SOUND_LATE : null;
@@ -1109,9 +1444,9 @@ function checkTab() {
       h("span"), stickButton(stick, 0, 1, "▼"), h("span")));
   return [
     h("div", { class: "actions" },
-      h("button", { onclick: act("launch") }, "Запустить"),
-      h("button", { class: "secondary", onclick: act("quit") }, "Выйти из игры"),
-      h("button", { class: "secondary", onclick: act("options") }, "Опции игры на приставке")),
+      h("button", { onclick: guard(act("launch")) }, "Запустить"),
+      h("button", { class: "secondary", onclick: guard(act("quit")) }, "Выйти из игры"),
+      h("button", { class: "secondary", onclick: guard(act("options")) }, "Опции игры на приставке")),
     st,
     h("div", { class: "check" },
       h("div", null,
@@ -1128,7 +1463,7 @@ function checkTab() {
         h("div", { class: "row" }, ["f1", "f2", "f3", "f4", "f5", "f6"].map(n => padButton(n, n.toUpperCase())),
           ss ? padButton("select", "Select") : null, ss ? padButton("start", "Start") : null),
         h("div", { class: "row" }, dirs("stick"), dirs("rstick")),
-        h("p", { class: "small" }, "Кнопка нажата, пока её держит мышь. F6 надо держать 2 с, чтобы выйти из игры; " +
+        h("p", { class: "small" }, "Кнопка нажата, пока её держит мышь. F6 открывает быстрое меню приставки (закрыть игру — «Выйти из игры» выше); " +
           "стик держится в стороне, пока нажата стрелка."))),
     h("h3", null, "Журнал запуска (живьём)"), logPre];
 }
@@ -1138,7 +1473,7 @@ function exportTab() {
   const note = h("span", { class: "small" });
   const b = h("button", null, "Скачать рецепт (zip)");
   b.onclick = async () => {
-    if (isDirty && !confirm("На странице есть несохранённые правки: в рецепт попадёт только сохранённое. Продолжить?")) return;
+    if (unsaved() && !confirm("На странице есть несохранённые правки: в рецепт попадёт только сохранённое. Продолжить?")) return;
     b.disabled = true;
     note.textContent = "Собираю…";
     try {
@@ -1174,22 +1509,355 @@ function exportTab() {
     h("div", { class: "actions" }, b, note)];
 }
 
+// ---- the File tab: the recipe as its text (docs/ui-polish-plan.md C5) ----------
+// W.text: the text in the editor (null: as saved, W.r.text); W.textErrors: the
+// lines the server refused [{line, text}]
+
+// What is not saved on the page of a recipe, two marks that are never both on
+// (the text is read-only while the forms have changes): the forms changed
+// (W.edits other than the saved layer), the text changed (W.text other than the
+// saved text). Any way off the page (a menu item, «← Мастерская», back and
+// forward, closing the tab) with either of them asks first; going from the
+// File tab to another with the text changed too. Every save names the layer's
+// version the page read (W.r.layer_version): the device's layer changed
+// meanwhile, nothing is written and the page asks what to do.
+function formsDirty() { return !!W.r && !sameVal(W.edits, clone(W.r.layer)); }
+function textDirty() { return !!W.r && W.text !== null && W.text !== undefined && W.text !== W.r.text; }
+function unsaved() { return !!(W.r && W.r.editable && (formsDirty() || textDirty())); }
+
+// A change of the recipe on its way (W.busy: its promise, null: none): one at a
+// time. Meanwhile its buttons are off (a second click or Enter sends nothing),
+// the forms, the text, the tabs and "Мои правки" do not take input (inert), a
+// way off the page waits for its answer instead of asking; once it has
+// answered (saved, refused, the network gone, the time out) it is off again.
+function busy(fn) {
+  return (...args) => {
+    if (W.busy) return Promise.resolve(false);
+    W.busy = (async () => {
+      try { return await fn(...args); } finally { W.busy = null; bar(); }
+    })();
+    bar();
+    return W.busy;
+  };
+}
+
+// the bar's buttons, the line beside them, what takes input: as the page's state is
+function bar() {
+  const b = !!W.busy;
+  if (W.result && unsaved()) { W.result = false; banner(""); }
+  const n = $("#game-note");
+  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." :
+    formsDirty() ? "Есть несохранённые правки." : "";
+  const rv = $("#game-revert");
+  if (rv) rv.disabled = b || !textDirty();
+  const sv = $("#game-save");
+  if (sv) sv.disabled = b || (W.tab === "file" && formsDirty());
+  for (const id of ["#game-reset", "#game-adopt"]) if ($(id)) $(id).disabled = b;
+  for (const id of ["#game-body", "#game-tabs", "#game-edits"]) if ($(id)) $(id).inert = b;
+}
+const note = bar;
+
+// 1 строка, 2 строки, 5 строк
+function plural(n, one, few, many) {
+  const t = n % 10, hh = n % 100;
+  return n + " " + (t === 1 && hh !== 11 ? one : t >= 2 && t <= 4 && (hh < 12 || hh > 14) ? few : many);
+}
+
+function savedWords(j) {
+  return "Сохранено: " + (j.lines ? plural(j.lines, "строка", "строки", "строк") + " правок" :
+    "правок нет, рецепт игры как есть") + (j.reloaded ? "" : " (bare_app не запущен: применится при его запуске)") +
+    ". Действует со следующего запуска игры.";
+}
+
+// a change of the layer: the request with the version read; {status, j}
+const REQUEST_MS = 30000;	// a change the device has not answered in this: given up
+// A change given up (no answer): W.unsure {id, what, body}. Whether it went through
+// is asked of the device at the next change (settleUnsure()): it keeps the id of
+// the last one that did (GET's last_applied).
+async function layerRequest(method, what, body, ctype, version) {
+  const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  const headers = Object.assign({ "X-Layer-Version": version || W.r.layer_version || "", "X-Request-Id": id }, FROM_PAGE);
+  if (ctype) headers["Content-Type"] = ctype;
+  const stop = new AbortController();
+  const late = setTimeout(() => stop.abort(), REQUEST_MS);
+  let r, j = null;
+  try {
+    r = await fetch("/api/recipe/" + encodeURIComponent(W.folder) + "/" + what, { method, headers, body, signal: stop.signal });
+    try { j = await r.json(); } catch (e) { /* not JSON */ }
+  } catch (e) {
+    W.unsure = { id, what: method === "DELETE" ? "reset" : what, body };
+    throw new Error(e.name === "AbortError" ? "Приставка не ответила за " + REQUEST_MS / 1000 + " с: записано ли, " +
+      "пока неизвестно. При следующем сохранении страница сверится с приставкой." :
+      "Приставка не отвечает. Проверьте кабель USB или Wi-Fi.");
+  } finally { clearTimeout(late); }
+  if (r.status === 401) location.reload();
+  return { status: r.status, j: j || { error: "Ошибка " + r.status } };
+}
+
+// the device's layer changed after the page read it (409): its edits shown,
+// then: save over it (again, with the version of now), read it again (this
+// page's changes dropped: said so), or back to the page (nothing lost).
+// "over": the request again; true: saved
+async function conflict(j, what, again) {
+  const v = await ask("Рецепт на приставке изменился", [
+    h("p", null, "После того как эта страница прочитала рецепт, правки на приставке поменялись (другая вкладка, " +
+      "другой компьютер или сама приставка). Ничего не записано, ваши изменения пока на странице."),
+    h("p", { class: "small" }, "Правки на приставке сейчас:"),
+    h("pre", { class: "modal-pre" }, j.layer_text ? j.layer_text.split("\n").filter(l => l && !l.startsWith(";")).join("\n") ||
+      "(правок нет)" : "(правок нет)"),
+    h("p", { class: "small" }, "«" + what + " поверх» заменит их вашими; «Перечитать» покажет то, что на приставке, " +
+      "а ваши несохранённые изменения пропадут.")],
+  [{ label: what + " поверх", value: "over" }, { label: "Перечитать", value: "reload", cls: "danger" },
+    { label: "Отмена", value: null, cls: "secondary", focus: true }]);
+  if (v === "over") return again(j.layer_version);
+  if (v === "reload") { await loadGame(W.folder); banner("Рецепт прочитан заново: ваши несохранённые изменения отброшены."); }
+  return false;
+}
+
+// a saved recipe (the server's answer): the page made of it anew
+// After a change that got no answer: did it go through (the device's last_applied
+// is its id, and nothing came after it)? Then what the page has now is what was
+// sent: saved, nothing sent again (true). The page changed since: the version of
+// now taken, what it has goes over it (false). Not through: as before (false).
+async function settleUnsure() {
+  const u = W.unsure;
+  if (!u) return false;
+  const j = await api("GET", "/api/recipe/" + encodeURIComponent(W.folder));
+  W.unsure = null;
+  const la = j.last_applied;
+  if (!la || la.id !== u.id || la.layer_version !== j.layer_version) return false;
+  const now = u.what === "layer" ? JSON.stringify({ sections: W.edits }) :
+    u.what === "text" ? (W.text !== null && W.text !== undefined ? W.text : W.r.text) : null;
+  if (u.what === "reset" || now === u.body) {
+    applied(j, u.what === "reset" ? "Правки сброшены (ответ приставки потерялся, но сброс прошёл)." :
+      "Сохранено: ответ приставки потерялся, но запись прошла.");
+    return true;
+  }
+  W.r.layer_version = j.layer_version;
+  return false;
+}
+
+function applied(j, words) {
+  W.r = j;
+  W.edits = clone(j.layer);
+  W.hintTouched = editVal("", "hint") !== undefined;
+  W.text = null;
+  W.textErrors = [];
+  gameHead();
+  renderTab();
+  note();
+  banner(words);
+  W.result = true;	// the banner says what came of a save: off once anything is unsaved again
+}
+
+
+// the n-th line (from 1) of the editor selected and in sight
+function goLine(ta, n) {
+  const lines = ta.value.split("\n");
+  if (n < 1 || n > lines.length) return;
+  let start = 0;
+  for (let i = 0; i < n - 1; i++) start += lines[i].length + 1;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(start, start + lines[n - 1].length);
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 18;
+  ta.scrollTop = Math.max(0, (n - 1) * lh - ta.clientHeight / 3);
+  // the page too: that line a third down the window (not under the bar at its bottom)
+  const y = ta.getBoundingClientRect().top + (n - 1) * lh - ta.scrollTop;
+  window.scrollBy(0, y - innerHeight / 3);
+}
+
+function fileTab() {
+  const locked = formsDirty();
+  const ta = h("textarea", { class: "code", spellcheck: "false", autocomplete: "off", autocapitalize: "off",
+    wrap: "off", "aria-label": "Текст рецепта " + (W.r.ini || "") });
+  ta.value = W.text !== null && W.text !== undefined ? W.text : W.r.text || "";
+  ta.readOnly = locked;
+  const gutter = h("pre", { class: "gutter", "aria-hidden": "true" });
+  const bad = new Set((W.textErrors || []).map(e => e.line));
+  const numbers = () => {
+    const n = ta.value.split("\n").length;
+    if (gutter.childElementCount === n) return;
+    gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("span", { class: bad.has(i + 1) ? "bad" : null }, String(i + 1))));
+    gutter.scrollTop = ta.scrollTop;
+  };
+  ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
+  ta.addEventListener("input", () => {
+    W.text = ta.value;
+    note();
+    numbers();
+  });
+  // a Tab in the editor is a tab (the readers take it as a blank), not the next field
+  ta.addEventListener("keydown", e => {
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !ta.readOnly) {
+      e.preventDefault();
+      document.execCommand("insertText", false, "\t");
+    }
+  });
+  numbers();
+  const errs = (W.textErrors || []).length ? h("div", { class: "text-errors", role: "alert" },
+    h("b", null, "Не сохранено, исправьте:"), h("ul", null, W.textErrors.map(e => h("li", null,
+      e.line ? h("a", { href: "#", onclick: ev => { ev.preventDefault(); goLine(ta, e.line); } }, "строка " + e.line) :
+        h("span", null, "весь текст"), ": " + e.text)))) : null;
+  const warns = (W.textWarnings || []).length ? h("div", { class: "small" }, "Замечания: ",
+    W.textWarnings.map(w => (w.line ? "строка " + w.line + ": " : "") + w.text).join("; ")) : null;
+  const lockBox = locked ? h("div", { class: "banner" },
+    "В формах (Управление, Экран, Дополнительно) есть несохранённые правки. Сохраните или отмените их, " +
+    "чтобы править текст: иначе одно затрёт другое.",
+    h("div", { class: "actions" },
+      h("button", { type: "button", onclick: () => saveForms() }, "Сохранить правки форм"),
+      h("button", { type: "button", class: "secondary", onclick: () => { dropForms(); renderTab(); } },
+        "Отменить правки форм"))) : null;
+  W.textArea = ta;
+  return [
+    h("p", { class: "hint" }, "Весь рецепт игры (" + (W.r.ini || "ini") + ") текстом: «ключ = значение», разделы " +
+      "[keys], [labels], [labels.ru]. Ключ, которого нет в тексте, не действует; списки (reg, modes, saves, needs) — " +
+      "по строке на значение. «Сохранить» запишет в правки только отличия от рецепта игры; её файл на карте не меняется."),
+    h("p", { class: "small" }, "Комментарии (строки с ; или #) и порядок строк не сохраняются: после сохранения " +
+      "текст снова собирается из рецепта игры с его комментариями."),
+    lockBox, errs,
+    h("div", { class: "code-box" }, gutter, ta), warns];
+}
+
+// the forms' edits saved (all of them, also those of the tabs not shown); true: saved
+async function formsSave(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
+  const bad = [];
+  for (const [sec, keys] of Object.entries(W.edits))
+    for (const [key, v] of Object.entries(keys))
+      for (const x of Array.isArray(v) ? v : [v]) {
+        const p = problem(sec, key, String(x));
+        if (p) bad.push((sec ? "[" + sec + "] " : "") + key + ": " + p);
+      }
+  if (bad.length) { say(new Error("Исправьте поля с ошибками: " + bad.join("; "))); return false; }
+  let res;
+  try {
+    res = await layerRequest("PUT", "layer", JSON.stringify({ sections: W.edits }), "application/json", version);
+  } catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", formsSave);
+  if (res.status !== 200) { say(new Error(j.error)); return false; }
+  applied(j, savedWords(j) + ((j.warnings || []).length ? " Замечания: " + j.warnings.join("; ") : ""));
+  return true;
+}
+
+// the text saved: the server makes the layer of it; true: saved
+async function textSave(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
+  if (formsDirty()) { banner("Сначала сохраните или отмените правки форм.", true); return false; }
+  const text = W.text !== null && W.text !== undefined ? W.text : W.r.text;
+  let res;
+  try { res = await layerRequest("PUT", "text", text, "text/plain; charset=utf-8", version); }
+  catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сохранить", textSave);
+  if (res.status !== 200) {
+    W.textErrors = j.errors || [];
+    W.textWarnings = j.warnings || [];
+    renderTab();
+    banner(j.error, true);
+    const first = W.textErrors.find(e => e.line);
+    if (first && W.textArea) goLine(W.textArea, first.line);
+    return false;
+  }
+  W.textWarnings = j.warnings || [];
+  const kept = j.comments_dropped ? " Комментарии и порядок строк не сохраняются: текст снова собран из рецепта игры." : "";
+  applied(j, (j.unchanged ? "Изменений нет: правки рецепта остались как были." : savedWords(j)) + kept);
+  return true;
+}
+
+const saveForms = busy(formsSave), saveText = busy(textSave);
+
+// what is changed saved: the forms' or the text (the bar's button, the window of leaving)
+function saveChanged() {
+  if (formsDirty()) return saveForms();
+  if (W.tab === "file" || textDirty()) return saveText();
+  return saveForms();
+}
+
+function dropForms() {
+  W.edits = clone(W.r.layer);
+  W.hintTouched = editVal("", "hint") !== undefined;
+  note();
+}
+
+function dropText() {
+  W.text = null;
+  W.textErrors = [];
+  W.textWarnings = [];
+  note();
+}
+
+// «Отменить изменения»: the text as saved again
+function revertText() {
+  dropText();
+  banner("");
+  renderTab();
+}
+
+// going from the File tab (to another tab, to a key of "Мои правки") with the
+// text changed: saved, dropped, or staying; false: stay. The forms' changes
+// stay on the page from tab to tab (one set of edits).
+async function leaveTab() {
+  if (W.tab !== "file" || !textDirty()) return true;
+  const v = await ask("Текст рецепта не сохранён", [h("p", null, "Вы изменили текст на вкладке «Файл» и не " +
+    "сохранили его. Сохранить изменения?")],
+  [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
+    { label: "Остаться", value: null, cls: "secondary", focus: true }]);
+  if (v === "save") return saveText();
+  if (v === "drop") { dropText(); return true; }
+  return false;
+}
+
+// leaving the page of the recipe (another page or game) with anything unsaved:
+// saved (its banner kept on the next page), dropped, or staying; false: stay
+async function gameMayLeave() {
+  if (W.busy) {	// a change on its way: nothing left to choose, its answer decides
+    await W.busy;
+    if (unsaved()) return false;	// refused: here, its error shown
+    carryBanner = { text: $("#banner").textContent, bad: $("#banner").classList.contains("bad") };
+    return true;
+  }
+  if (!unsaved()) return true;
+  const text = textDirty();
+  const v = await ask(text ? "Текст рецепта не сохранён" : "Правки рецепта не сохранены", [h("p", null,
+    (text ? "Вы изменили текст рецепта " : "В формах рецепта ") + W.r.name + (text ? " и не сохранили его." :
+      " есть несохранённые правки.") + " Сохранить перед уходом?")],
+  [{ label: "Сохранить", value: "save" }, { label: "Не сохранять", value: "drop", cls: "danger" },
+    { label: "Остаться", value: null, cls: "secondary", focus: true }]);
+  if (v === "save") {
+    if (!(await saveChanged())) return false;
+    carryBanner = { text: $("#banner").textContent, bad: false };
+    return true;
+  }
+  if (v === "drop") { dropForms(); dropText(); return true; }
+  return false;
+}
+
 function renderTab() {
   stopCheck();
   renderEdits();
   const t = W.tab;
   $$("#game-tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+  const tabs = $("#game-tabs"), on = $("#game-tabs button.on");	// a phone: the tabs scroll, this one in sight
+  if (on && tabs.scrollWidth > tabs.clientWidth) {
+    const l = on.offsetLeft - tabs.offsetLeft, r = l + on.offsetWidth;
+    if (l < tabs.scrollLeft) tabs.scrollLeft = l;
+    else if (r > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = r - tabs.clientWidth;
+  }
   const body = t === "controls" ? controlsTab() : t === "screen" ? screenTab() : t === "fine" ? fineTab() :
-    t === "export" ? exportTab() : checkTab();
+    t === "file" ? fileTab() : t === "export" ? exportTab() : checkTab();
   $("#game-body").replaceChildren(...body.filter(x => x));
   $("#game-bar").hidden = t === "check" || t === "export" || !W.r.editable;
+  $("#game-revert").hidden = t !== "file";
+  $("#game-save").textContent = t === "file" ? "Сохранить текст" : "Сохранить";
+  bar();
 }
 
-let isDirty = false;
-function dirty(v) {
-  isDirty = v;
-  const n = $("#game-note");
-  if (n) n.textContent = v ? "Есть несохранённые правки." : "";
+// a tab of the recipe chosen (its button, #game/F/TAB)
+async function chooseTab(t) {
+  if (t === W.tab || !(await leaveTab())) return;
+  W.tab = t;
+  renderTab();
 }
 
 function gameHead() {
@@ -1200,13 +1868,16 @@ function gameHead() {
     (r.layer ? " · правки " + r.layer_path : " · правок нет") + (r.running ? " · идёт сейчас" : "");
   if (r.layer_problem) banner("Файл правок не читается (" + r.layer_problem + "): сохраните заново или сбросьте.", true);
   else if (r.layer_state === "broken") banner("bare_app не принял правки: " + (r.layer_error || "?"), true);
-  const tabs = r.kind === "wine" ? ["controls", "screen", "fine", "check", "export"] :
-    r.kind === "native" ? ["fine", "check", "export"] : ["check"];
+  // a built-in game has no file of a recipe: neither the forms nor the File tab
+  const tabs = r.kind === "wine" ? ["controls", "screen", "fine", "file", "check", "export"] :
+    r.kind === "native" ? ["fine", "file", "check", "export"] : ["check"];
+  if (r.kind === "built-in")
+    $("#game-meta").textContent += " · файла рецепта у неё нет: её настройки — в опциях игры на приставке";
   if (!tabs.includes(W.tab)) W.tab = tabs[0];
   $("#game-tabs").replaceChildren(...tabs.map(t => {
     const b = h("button", { class: "tab" }, TABS[t]);
     b.dataset.tab = t;
-    b.onclick = () => { W.tab = t; renderTab(); };
+    b.onclick = () => chooseTab(t);
     return b;
   }));
   // only buttons move into [keys] (not an axis, a stick's sensitivity, the gyro)
@@ -1218,6 +1889,7 @@ function gameHead() {
 async function loadGame(folder) {
   stopCheck();
   W.folder = folder;
+  W.r = null;
   $("#game-edits").hidden = true;
   $("#game-body").replaceChildren(h("p", { class: "small" }, "Загружаю…"));
   try {
@@ -1231,67 +1903,54 @@ async function loadGame(folder) {
   W.edits = clone(W.r.layer);
   W.hintTouched = editVal("", "hint") !== undefined;
   W.fineQuery = ""; W.fineOnly = false; W.fineOpen = {};
-  dirty(false);
+  W.text = null; W.textErrors = []; W.textWarnings = [];
+  W.result = false; W.unsure = null;
   gameHead();
   renderTab();
 }
 
-async function saveGame() {
-  // every edit, also those of the tabs not shown
-  const bad = [];
-  for (const [sec, keys] of Object.entries(W.edits))
-    for (const [key, v] of Object.entries(keys))
-      for (const x of Array.isArray(v) ? v : [v]) {
-        const p = problem(sec, key, String(x));
-        if (p) bad.push((sec ? "[" + sec + "] " : "") + key + ": " + p);
-      }
-  if (bad.length) return say(new Error("Исправьте поля с ошибками: " + bad.join("; ")));
-  try {
-    const r = await api("PUT", "/api/recipe/" + encodeURIComponent(W.folder) + "/layer", { sections: W.edits });
-    banner("Сохранено: " + (r.lines ? r.lines + " строк правок" : "правок нет, рецепт как есть") +
-      (r.reloaded ? "" : " (bare_app не запущен: применится при его запуске)") +
-      ((r.warnings || []).length ? ". Замечания: " + r.warnings.join("; ") : "") + ". Действует со следующего запуска игры.");
-    W.r = r;
-    W.edits = clone(r.layer);
-    dirty(false);
-    gameHead();
-    renderTab();
-  } catch (e) { say(e); }
+// the bar's «Сохранить» / «Сохранить текст»: what its tab shows
+function saveGame() {
+  return W.tab === "file" ? saveText() : saveForms();
 }
 
-async function resetGame() {
-  if (!confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return;
-  try {
-    W.r = await api("DELETE", "/api/recipe/" + encodeURIComponent(W.folder) + "/layer");
-    W.edits = {};
-    dirty(false);
-    banner("Правки сброшены.");
-    gameHead();
-    renderTab();
-  } catch (e) { say(e); }
+async function resetRaw(version) {
+  try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
+  if (!version && !confirm("Сбросить все правки рецепта " + W.r.name + "? Останется рецепт прошивки.")) return false;
+  let res;
+  try { res = await layerRequest("DELETE", "layer", undefined, null, version); } catch (e) { say(e); return false; }
+  const j = res.j;
+  if (res.status === 409 && j.code === "changed") return conflict(j, "Сбросить", resetRaw);
+  if (res.status !== 200) { say(new Error(j.error)); return false; }
+  W.textWarnings = [];
+  applied(j, "Правки сброшены.");
+  return true;
 }
 
-async function adoptGame() {
+const resetGame = busy(resetRaw);
+
+async function adoptRaw() {
   const pc = W.r.player_controls || {};
   if (!confirm("Перенести перестановку кнопок игрока (" + pc.value + ") в правки рецепта? Кнопки и подписи " +
     "перепишутся в [keys] и [labels], а своя перестановка игрока на приставке будет очищена " +
     "(инверсия осей и чувствительность стиков останутся у игрока). Несохранённые правки на странице пропадут.")) return;
   try {
     const r = await api("POST", "/api/recipe/" + encodeURIComponent(W.folder) + "/adopt-controls");
-    banner("Перенесено: " + r.moved.map(p => p.from + "→" + p.to).join(", ") +
+    applied(r, "Перенесено: " + r.moved.map(p => p.from + "→" + p.to).join(", ") +
       (r.kept.length ? "; осталось у игрока: " + r.kept.map(p => p.from + "=" + p.to).join(", ") : ""));
-    W.r = r;
-    W.edits = clone(r.layer);
-    dirty(false);
-    gameHead();
-    renderTab();
   } catch (e) { say(e); }
 }
+const adoptGame = busy(adoptRaw);
 
-// #game/FOLDER[/TAB]
-function gamePage(arg) {
+// #game/FOLDER[/TAB]: the same game shown already (only its tab in the address
+// changed): that tab, nothing read again (its unsaved changes stay)
+function gamePage(arg, same) {
   const [folder, tab] = arg.split("/");
   if (!folder) { location.hash = "#games"; return; }
+  if (same && W.r && W.folder === folder) {
+    if (TABS[tab]) chooseTab(tab);
+    return;
+  }
   if (TABS[tab]) W.tab = tab;
   loadGame(folder);
 }
@@ -1345,34 +2004,68 @@ async function savesPage() {
     const note = h("div", { class: "small" });
     const n = (byGame[g.folder] || []).length;
     const dl = h("button", { class: "secondary", disabled: !g.size && !g.has_layer },
-      "скачать копию");
-    dl.onclick = () => makeCopy(g.folder, note,
-      "Делаю копию…", name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage);
+      "Скачать копию");
+    dl.onclick = guard(() => makeCopy(g.folder, note,
+      "Делаю копию…", name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage));
     return h("tr", null,
-      h("td", null, g.name, h("div", { class: "small" }, g.folder + (r.running === g.folder ? " — запущена" : ""))),
-      h("td", null, g.size ? mb(g.size) + " (" + g.files + " ф.)" : "нет данных"),
-      h("td", null, n ? n + " шт." : "—"),
-      h("td", null, dl, note));
+      h("td", { "data-label": "Игра" }, h("b", { class: "name" }, g.name),
+        h("div", { class: "small" }, g.folder + (r.running === g.folder ? " — запущена" : ""))),
+      h("td", { "data-label": "Сохранения" }, g.size ? mb(g.size) + " (" + filesWord(g.files) + ")" : "нет данных"),
+      h("td", { "data-label": "Копий" }, n ? String(n) : "—"),
+      h("td", { class: "acts" }, dl, note));
   });
-  list.replaceChildren(rows.length ? h("table", null, h("tr", null, h("th", null, "Игра"),
+  list.replaceChildren(rows.length ? h("table", { class: "resp" }, h("tr", null, h("th", null, "Игра"),
     h("th", null, "Сохранения"), h("th", null, "Копий"), h("th", null, "")), rows)
     : h("p", { class: "small" }, "Игр с сохранениями нет."));
+  const names = Object.fromEntries(r.games.map(g => [g.folder, g.name]));
   const all = r.copies.slice().sort((a, b) => (b.date + b.name).localeCompare(a.date + a.name));
-  copies.replaceChildren(all.length ? h("table", null, h("tr", null, h("th", null, "Копия"), h("th", null, "Где"),
+  copies.replaceChildren(all.length ? h("table", { class: "resp" }, h("tr", null, h("th", null, "Копия"), h("th", null, "Где"),
     h("th", null, "Размер"), h("th", null, "")),
   all.map(c => {
     const url = "/api/saves/copy/" + c.where + "/" + encodeURIComponent(c.name);
-    const del = h("button", { class: "danger" }, "удалить");
-    del.onclick = async () => {
-      if (!confirm("Удалить копию " + c.name + "?")) return;
-      try { await api("DELETE", url); savesPage(); } catch (e) { say(e); }
-    };
-    const back = h("button", { class: "secondary" }, "восстановить");
-    back.onclick = () => restoreCopy(c);
-    return h("tr", null, h("td", null, c.name, h("div", { class: "small" }, c.auto ? "сделана сама после игры" : "")),
-      h("td", null, WHERE[c.where] || c.where), h("td", null, mb(c.size)),
-      h("td", null, h("a", { class: "button secondary", href: url }, "скачать"), back, del));
+    const del = h("button", { class: "danger" }, "Удалить копию");
+    del.onclick = guard(() => deleteCopy(c, names[c.folder] || (c.folder === "all" ? "все игры" : c.folder), url));
+    const back = h("button", { class: "secondary" }, "Восстановить");
+    back.onclick = guard(() => restoreCopy(c));
+    return h("tr", null, h("td", { "data-label": "Копия" }, h("b", { class: "name" }, names[c.folder] || c.folder || c.name),
+      h("div", { class: "small" }, copyDate(c) + (c.auto ? " · сделана сама после игры" : "")),
+      h("div", { class: "small file" }, c.name)),
+    h("td", { "data-label": "Где" }, WHERE[c.where] || c.where), h("td", { "data-label": "Размер" }, mb(c.size)),
+    h("td", { class: "acts" }, h("a", { class: "button secondary", href: url }, "Скачать"), back,
+      h("span", { class: "del-copy" }, del)));
   })) : h("p", { class: "small" }, "Копий пока нет."));
+}
+
+// 1 файл, 2 файла, 5 файлов
+function filesWord(n) {
+  const t = n % 10, hh = n % 100;
+  return n + (t === 1 && hh !== 11 ? " файл" : t >= 2 && t <= 4 && (hh < 12 || hh > 14) ? " файла" : " файлов");
+}
+
+// a copy's date as its name says it (saves-GAME-YYYY-MM-DD_HH-MM-SS[-auto].zip)
+function copyDate(c) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)/.exec(c.date || "");
+  return m ? m[3] + "." + m[2] + "." + m[1] + " " + m[4] + ":" + m[5] : c.date || "";
+}
+
+// «Удалить копию»: asked in a window of the page (the game, the date, the size;
+// the focus on «Отмена»), then deleted on the device
+async function deleteCopy(c, game, url) {
+  const v = await ask("Удалить копию сохранений?", [
+    h("p", null, "Копия будет удалена с приставки насовсем. Сохранения в самой игре это не затронет."),
+    h("dl", { class: "facts" },
+      h("dt", null, "Игра"), h("dd", null, game),
+      h("dt", null, "Сделана"), h("dd", null, copyDate(c) + (c.auto ? " (сама после игры)" : "")),
+      h("dt", null, "Размер"), h("dd", null, mb(c.size)),
+      h("dt", null, "Где"), h("dd", null, WHERE[c.where] || c.where),
+      h("dt", null, "Файл"), h("dd", { class: "file" }, c.name))],
+  [{ label: "Отмена", value: null, cls: "secondary", focus: true }, { label: "Удалить копию", value: "del", cls: "danger" }]);
+  if (v !== "del") return;
+  try {
+    await api("DELETE", url);
+    banner("Копия " + c.name + " удалена.");
+    savesPage();
+  } catch (e) { say(e); }
 }
 pages.saves = savesPage;
 
@@ -1386,19 +2079,19 @@ async function reportsPage() {
     list.replaceChildren(h("p", { class: "small" }, "Отчётов пока нет."));
     return;
   }
-  list.replaceChildren(h("table", null, h("tr", null, h("th", null, "Отчёт"), h("th", null, "Где"),
+  list.replaceChildren(h("table", { class: "resp" }, h("tr", null, h("th", null, "Отчёт"), h("th", null, "Где"),
     h("th", null, "Размер"), h("th", null, "")),
   r.reports.map(x => {
     const url = "/api/reports/" + x.where + "/" + encodeURIComponent(x.name);
-    const del = h("button", { class: "danger" }, "удалить");
-    del.onclick = async () => {
+    const del = h("button", { class: "danger" }, "Удалить отчёт");
+    del.onclick = guard(async () => {
       if (!confirm("Удалить отчёт " + x.name + "?")) return;
       try { await api("DELETE", url); reportsPage(); } catch (e) { say(e); }
-    };
-    return h("tr", null, h("td", null, x.name, h("div", { class: "small" }, when(x.time))),
-      h("td", null, x.where === "card" ? "карта игр, reports" : "память приставки"),
-      h("td", null, mb(x.size)),
-      h("td", null, h("a", { class: "button secondary", href: url, target: "_blank" }, "открыть"),
+    });
+    return h("tr", null, h("td", null, h("span", { class: "file" }, x.name), h("div", { class: "small" }, when(x.time))),
+      h("td", { "data-label": "Где" }, x.where === "card" ? "карта игр, reports" : "память приставки"),
+      h("td", { "data-label": "Размер" }, mb(x.size)),
+      h("td", { class: "acts" }, h("a", { class: "button secondary", href: url, target: "_blank" }, "открыть"),
         h("a", { class: "button secondary", href: url + "?download=1" }, "скачать"), del));
   })));
 }
@@ -1441,7 +2134,7 @@ async function updateFiles() {
         } catch (e) { say(e); }
       };
       const go = h("button", { disabled: !f.fits }, "Установить");
-      go.onclick = async () => {
+      go.onclick = guard(async () => {
         if (!confirm("Установить обновление " + f.version + "? Нынешняя система останется: если новая " +
             "не запустится, приставка вернётся к ней.")) return;
         try {
@@ -1451,12 +2144,12 @@ async function updateFiles() {
             updateState(); updateFiles();
           });
         } catch (e) { say(e); }
-      };
+      });
       const del = h("button", { class: "danger", disabled: !f.removable }, "удалить файл");
-      del.onclick = async () => {
+      del.onclick = guard(async () => {
         if (!confirm("Удалить файл " + f.name + " с приставки?")) return;
         try { await api("DELETE", "/api/files/updates/" + encodeURIComponent(f.name)); updateFiles(); } catch (e) { say(e); }
-      };
+      });
       return h("div", { class: "entry" }, h("div", { class: "title" }, f.version || f.name),
         h("div", { class: "meta" }, f.path + " · " + mb(f.size) +
           (f.fits ? "" : " · не для этой приставки (" + (f.firmware || "?") + ")")),
@@ -1466,14 +2159,14 @@ async function updateFiles() {
 }
 
 function setupUpdate() {
-  $("#update-reboot").onclick = async () => {
+  $("#update-reboot").onclick = guard(async () => {
     if (!confirm("Перезагрузить приставку сейчас?")) return;
     try { banner((await api("POST", "/api/reboot")).text); } catch (e) { say(e); }
-  };
-  $("#update-switch").onclick = async () => {
+  });
+  $("#update-switch").onclick = guard(async () => {
     if (!confirm("Перезагрузить приставку с запасной системой? Нынешняя станет запасной.")) return;
     try { banner((await api("POST", "/api/update/switch")).text); } catch (e) { say(e); }
-  };
+  });
 }
 
 pages.update = () => {
@@ -1485,17 +2178,18 @@ pages.update = () => {
 // ---- start ------------------------------------------------------------------
 
 $("#install-rescan").onclick = () => scanInstall();
-$("#log-close").onclick = () => { $("#log-view").hidden = true; };
-$("#game-save").onclick = saveGame;
-$("#game-reset").onclick = resetGame;
+$("#log-close").onclick = () => closeLog();
+$("#game-save").onclick = () => saveGame();
+$("#game-reset").onclick = () => resetGame();
+$("#game-revert").onclick = revertText;
 $("#game-adopt").onclick = adoptGame;
-$("#saves-all").onclick = () => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
-  name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage);
-$("#report-make").onclick = () => makeReport("", $("#report-note")).then(reportsPage);
+$("#saves-all").onclick = guard(() => makeCopy("all", $("#saves-note"), "Делаю копию всей приставки…",
+  name => "Готово: " + name + " (она же лежит в папке backups)").then(savesPage));
+$("#report-make").onclick = guard(() => makeReport("", $("#report-note")).then(reportsPage));
 setupDrops();
 setupUpdate();
 window.addEventListener("hashchange", show);
 window.addEventListener("beforeunload", e => {
-  if (uploading || isDirty) { e.preventDefault(); e.returnValue = ""; }
+  if (uploading || unsaved() || W.busy) { e.preventDefault(); e.returnValue = ""; }
 });
 show();

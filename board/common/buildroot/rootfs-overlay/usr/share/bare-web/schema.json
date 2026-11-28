@@ -201,7 +201,7 @@
   {"key": "f3", "en": "F3", "ru": "F3", "kind": "button"},
   {"key": "f4", "en": "F4", "ru": "F4", "kind": "button"},
   {"key": "f5", "en": "F5", "ru": "F5", "kind": "button", "note": "сворачивает игру (если minimize не другая)"},
-  {"key": "f6", "en": "F6", "ru": "F6", "kind": "button", "note": "удержание — выход из игры"},
+  {"key": "f6", "en": "F6", "ru": "F6", "kind": "button", "note": "открывает быстрое меню приставки (удержание ничего не делает)"},
   {"key": "stick_up", "en": "L stick up", "ru": "Л. стик вверх", "kind": "button", "needs": {"stick": "arrows"}, "nolabel": true},
   {"key": "stick_down", "en": "L stick down", "ru": "Л. стик вниз", "kind": "button", "needs": {"stick": "arrows"}, "nolabel": true},
   {"key": "stick_left", "en": "L stick left", "ru": "Л. стик влево", "kind": "button", "needs": {"stick": "arrows"}, "nolabel": true},
