@@ -775,6 +775,29 @@ async function makeReport(game, note) {
   }
 }
 
+// The table of games made anew (its sizes are worked out meanwhile: again every
+// 2 s): the same games in the same order, only the cells that changed are
+// replaced, so that the log open under its row (its scroll, the text selected
+// in it, the focus) is never moved; else the table whole.
+function refreshGames(list, rows) {
+  const old = list.querySelector("table.games");
+  const now = old ? $$("tr[data-id]", old) : [];
+  if (old && now.length === rows.length && now.every((r, i) => r.dataset.id === rows[i].dataset.id)) {
+    rows.forEach((r, i) => {
+      if (logOpen)	// the button of the log open as it is (placeLog()): not a change
+        $$("button.log", r).forEach(b => b.classList.toggle("on", b.dataset.id === logOpen.id && +b.dataset.n === logOpen.n));
+      const cells = Array.from(r.children), was = Array.from(now[i].children);
+      cells.forEach((c, k) => {
+        if (!was[k]) now[i].append(c);
+        else if (was[k].outerHTML !== c.outerHTML) was[k].replaceWith(c);
+      });
+    });
+    return;
+  }
+  list.replaceChildren(h("table", { class: "resp games" }, h("tr", null, h("th", null, "Игра"), h("th", null, "Размер"),
+    h("th", null, "Последний запуск"), h("th", null, "Журналы и действия")), rows));
+}
+
 async function gamesPage() {
   const list = $("#games-list");
   let tries = 0;
@@ -798,8 +821,7 @@ async function gamesPage() {
           logs.length ? logs : h("span", { class: "small none" }, "не запускалась"), rep),
         del ? h("div", { class: "del" }, del) : null, note));
     });
-    list.replaceChildren(h("table", { class: "resp games" }, h("tr", null, h("th", null, "Игра"), h("th", null, "Размер"),
-      h("th", null, "Последний запуск"), h("th", null, "Журналы и действия")), rows));
+    refreshGames(list, rows);
     placeLog();
     // the sizes are worked out on the device meanwhile
     if (r.games.some(g => g.folder && g.size === null) && ++tries < 30 && location.hash === "#games")
@@ -991,38 +1013,81 @@ function diffEdit(a, b) {
   return { from: i, to: a.length - j, insert: b.slice(i, b.length - j) };
 }
 
-// the values of [labels] and [labels.ru] of the text (a key's last line, as the readers take it)
-function labelsOf(text) {
-  const out = { labels: {}, "labels.ru": {} };
-  for (const l of textLines(text))
-    if (l.kind === "key" && out[l.sec]) out[l.sec][l.key] = l.value;
-  return out;
+// The keys whose one line is a set of "name=value" pairs (by the kind of recipe):
+// how the readers split them (bare_app_wine: env by blanks; the SDL driver:
+// keys and gamepad by commas), whether names are told by case (a variable's).
+const PAIR_SETS = {
+  wine: { env: { split: /[ \t]+/, join: " ", cased: true } },
+  native: { keys: { split: /[ \t]*,[ \t]*/, join: ", " }, gamepad: { split: /[ \t]*,[ \t]*/, join: ", " } },
+};
+
+// a guide's change of the text: the key given value, by what the key is: a set of
+// pairs (keys, gamepad, env): the pairs named replaced or added, the others kept; a
+// list (add): one more line, never a value it has already (null: nothing to do);
+// else the key's line (or a new one). {text, n, from, to} as keyPut()
+function guidePut(text, kind, sec, key, value, add) {
+  const set = !sec && (PAIR_SETS[kind] || {})[key.toLowerCase()];
+  if (set) {
+    const l = keyLines(textLines(text), "", key)[0];
+    const name = p => { const n = p.split("=")[0].trim(); return set.cased ? n : n.toLowerCase(); };
+    const want = value.split(set.split).filter(x => x);
+    const names = want.map(name);
+    const cur = l ? l.value.split(set.split).filter(x => x) : [];
+    const kept = cur.map(p => names.includes(name(p)) ? want[names.indexOf(name(p))] : p);
+    const out = kept.concat(want.filter(p => !cur.some(q => name(q) === name(p))));
+    return keyPut(text, "", key, out.join(set.join));
+  }
+  if (add) {
+    const have = keyLines(textLines(text), sec, key).map(l => l.value);
+    if (have.includes(value)) return null;
+  }
+  return keyPut(text, sec, key, value, add);
 }
 
 // an env preset added to the env line of a wine.ini (its variables of the same
 // names replaced), the line made where there is none
-function envPut(text, value) {
-  const l = keyLines(textLines(text), "", "env")[0];
-  const cur = l ? l.value.split(/[ \t]+/).filter(x => x) : [];
-  const names = value.split(/\s+/).map(t => t.split("=")[0]);
-  return keyPut(text, "", "env", cur.filter(t => !names.includes(t.split("=")[0])).concat(value.split(/\s+/)).join(" "));
-}
+function envPut(text, value) { return guidePut(text, "wine", "", "env", value); }
 
 // The guide: every key of the schema by what it is about, each with what it
 // does, its values, its default, a line to write; the actions of [keys]; the
-// sections; ready examples. Made of the schema, the recipe's defaults (bare_app_wine
-// --defaults) and its game's values.
+// sections; ready examples. Made of the schema, the recipe's defaults
+// (bare_app_wine --defaults) and its game's values.
 const GUIDE_GROUPS = [["controls", "Управление"], ["labels", "Подписи кнопок"], ["screen", "Экран"],
   ["launch", "Запуск и файлы"], ["env", "Окружение"], ["more", "Дополнительно"]];
+// the sections each kind of recipe has (bare_app's wine.c, native.c)
+const SECTIONS = { wine: ["keys", "labels", "labels.ru"], native: ["labels", "labels.ru", "env"] };
 const SECTION_HELP = {
   "": "Общие ключи рецепта: строки до первого раздела.",
   keys: "Раздел [keys]: что делает в игре каждая кнопка и каждый стик приставки.",
   labels: "Раздел [labels]: подписи кнопок по-английски — что кнопка делает в игре (экран «Управление» в опциях игры на приставке).",
   "labels.ru": "Раздел [labels.ru]: подписи кнопок по-русски.",
-  env: "Раздел [env] (у своих программ, game.ini): переменные окружения игры, по строке «ИМЯ = значение»; имя переменной пишется как есть, большие и малые буквы различаются.",
+  env: "Раздел [env]: переменные окружения игры, по строке «ИМЯ = значение»; имя пишется как есть, большие и малые буквы различаются.",
 };
 const ACTION_WORDS = { key: "Клавиши", mouse: "Мышь", pad: "Геймпад (как у Xbox 360)", special: "Особые", stick: "Режимы стиков" };
 const LABEL_EXAMPLE = { labels: "jump", "labels.ru": "прыжок" };
+
+// how a recipe is made, by its kind: a few lines (short) and the rest (more)
+function guideIntro(kind) {
+  const short = kind === "native" ? [
+    "Рецепт своей программы (game.ini) — строки «ключ = значение». До первого раздела — общие ключи (запуск, экран, " +
+      "кнопки keys и gamepad); [labels] и [labels.ru] — подписи кнопок; [env] — переменные окружения игры.",
+    "needs (файлы, которые нужны игре) пишется по строке на файл.",
+  ] : [
+    "Рецепт игры Windows (wine.ini) — строки «ключ = значение». До первого раздела — общие ключи (экран, запуск, " +
+      "файлы); [keys] — что делает каждая кнопка; [labels] и [labels.ru] — подписи кнопок.",
+    "Списки reg, modes, saves пишутся по строке на значение.",
+  ];
+  return {
+    short: short.concat(["«Сохранить» записывает только отличия от рецепта игры: её файл на карте не меняется."]),
+    more: [
+      "Строка с «;» или «#» в начале — комментарий: на игру не действует и не сохраняется; порядок строк тоже не " +
+        "сохраняется — после сохранения текст снова собирается из рецепта игры.",
+      "Удалённая строка перестаёт действовать: действует умолчание.",
+      "Вернуть несохранённое — «Отменить изменения», всё как в рецепте игры — «Сбросить правки».",
+      "Курсор на строке — её описание рядом с текстом; щелчок по ключу справочника — его строка в тексте или «Вставить строку».",
+    ],
+  };
+}
 
 function entryValues(e, acts, key) {
   if (e.type === "enum") return "одно из: " + e.values.join(", ");
@@ -1036,9 +1101,10 @@ function entryValues(e, acts, key) {
   }
   if (e.type === "keys") return "клавиша (вместе через «+»: ctrl+s), кнопка мыши, кнопка геймпада, magnify или none";
   if (e.type === "list") return "по строке на значение" + (e.item === "reg" ? ", KEY\\NAME=DATA" : "");
-  if (e.pattern) return "в виде " + (e.example || "…");
-  return "текст";
+  return "";	// text (its form: the example)
 }
+
+function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
 
 function guideModel(schema, kind, r) {
   const list = (kind === "native" ? schema.game : schema.wine) || [];
@@ -1054,26 +1120,29 @@ function guideModel(schema, kind, r) {
     const d = (defs[sec] || {})[key];
     const c = kind !== "native" || sec ? ctl[key] : null;
     const b = (base[sec] || {})[key];
-    let value = e.example !== undefined ? e.example : sec.startsWith("labels") ? LABEL_EXAMPLE[sec] :
+    const value = e.hidden ? "" : e.example !== undefined ? e.example : sec.startsWith("labels") ? LABEL_EXAMPLE[sec] :
       d !== undefined ? (Array.isArray(d) ? d[0] : d) : e.values ? e.values[0] : e.type === "bool" ? "yes" :
         e.type === "keys" ? "esc" : e.min !== undefined ? String(e.min) : "";
     const x = c && sec === "keys" ? pairs.find(p => p.from === key) : null;
+    const notes = [c && sec === "keys" ? c.note : null,
+      c && sec === "keys" && c.needs ? Object.entries(c.needs).map(([k, v]) => "действует, когда " + k + " = " + v).join("; ") : null,
+      c && c.device === "start_select" && !schema.start_select ? "у этой приставки нет кнопок Select и Start" : null,
+      x ? "у игрока на приставке: " + (x.to === "-" ? "ничего" : "как " + x.to.toUpperCase()) : null].filter(n => n);
     group(e.group).entries.push({
-      id: sec + "/" + key, sec, key, name: (sec ? "[" + sec + "] " : "") + key, hint: e.hint,
+      id: sec + "/" + key, sec, key, name: (sec ? "[" + sec + "] " : "") + key, hint: e.hint, words: e.words || "",
       button: c && (sec === "keys" || sec.startsWith("labels")) ? c.ru : null, values: entryValues(e, acts, key),
-      def: d === undefined || d === "" ? null : shownValue(d), recipe: b === undefined ? null : shownValue(b),
-      value, line: key + " = " + value, list: e.type === "list", hidden: !!e.hidden, required: !!e.required,
-      note: c && sec === "keys" ? c.note || null : null,
-      needs: c && sec === "keys" && c.needs ? Object.entries(c.needs).map(([k, v]) => "действует, когда " + k + " = " + v).join("; ") : null,
-      device: c && c.device === "start_select" && !schema.start_select ? "у этой приставки нет кнопок Select и Start" : null,
-      player: x ? (x.to === "-" ? "ничего" : "как " + x.to.toUpperCase()) : null,
+      def: d === undefined || d === "" || (Array.isArray(d) && !d.length) ? null : shownValue(d),
+      recipe: b === undefined ? null : shownValue(b), value, line: key + " = " + value, list: e.type === "list",
+      hidden: !!e.hidden, required: !!e.required, notes: notes.map(n => cap(n) + "."),
+      compact: sec === "keys" && e.type === "keys" ? "button" : sec.startsWith("labels") ? "label" : null,
+      when: c && sec === "keys" && c.needs ? Object.entries(c.needs).map(([k, v]) => k + " = " + v).join(", ") : null,
+      other: [c && sec === "keys" ? c.note : null, x ? "у игрока: " + (x.to === "-" ? "ничего" : "как " + x.to.toUpperCase()) : null]
+        .filter(n => n),
     });
   }
   const g = id => groups.find(x => x.id === id);
   if (kind !== "native") {
-    g("controls").words.push(SECTION_HELP.keys,
-      "Действие кнопки: клавиша (esc, enter, ctrl+s — вместе через +), мышь (lbutton, rbutton, wheelup…), кнопка " +
-      "геймпада (pad_a…), magnify (лупа) или none. Нет строки кнопки — действует умолчание (написано у кнопки).");
+    g("controls").words.push(SECTION_HELP.keys);
     const pc = r.player_controls || {};
     if (pc.value) g("controls").words.push("Своя перестановка кнопок игрока на приставке: " + pc.value +
       ". Её можно перенести в рецепт кнопкой «Перенести управление игрока в рецепт» внизу.");
@@ -1081,15 +1150,14 @@ function guideModel(schema, kind, r) {
       a.name + (k === "stick" && a.takes ? " (" + a.takes.join(", ") + ")" : ""))]).filter(a => a[1].length);
     g("env").presets = schema.env_presets || [];
   } else {
-    g("controls").words.push("У своей программы кнопки — её собственные: keys (кнопки как клавиши SDL) и gamepad " +
-      "(игровой контроллер SDL), разделов [keys] нет.");
+    g("controls").words.push("Кнопки у своей программы — её собственные: ключ keys (кнопки как клавиши SDL) и ключ " +
+      "gamepad (игровой контроллер SDL), по паре «кнопка=…» через запятую.");
     g("env").words.push(SECTION_HELP.env);
     g("env").entries.push({ id: "env/*", sec: "env", key: "SDL_BAREAPP_GL_ASYNC", name: "[env] ИМЯ", hint:
       "Переменная окружения игры: «ИМЯ = значение». Пример: картинку GPU приставка читает кадром позже, и следующий кадр " +
-      "игры идёт одновременно с работой GPU над этим (DOOM 3).", values: "текст", def: null, recipe: null, value: "1",
-      line: "SDL_BAREAPP_GL_ASYNC = 1", list: false, any: true });
+      "игры идёт одновременно с работой GPU над этим (DOOM 3).", words: "переменная окружения, окружение, env",
+    values: "текст", def: null, recipe: null, value: "1", line: "SDL_BAREAPP_GL_ASYNC = 1", list: false, any: true, notes: [] });
   }
-  g("labels").words.push(SECTION_HELP.labels, SECTION_HELP["labels.ru"]);
   if ((schema.obsolete || []).length) g("more").words.push("Больше не используются: " + schema.obsolete.join(", ") +
     " (подсказки при запуске игры больше нет). Такие строки старых рецептов ничего не делают, их можно удалить.");
   return groups.filter(x => x.entries.length || x.words.length);
@@ -1097,12 +1165,30 @@ function guideModel(schema, kind, r) {
 
 function shownValue(v) { return Array.isArray(v) ? v.join("; ") : v; }
 
-// the examples «хочу → что написать»: lines [section, key, value] (env: an env
-// preset's value added)
+// the search of the guide: the entries that have the query, best first (the key's
+// name, its words for the search, the button's name, then the rest of what it says)
+function guideSearch(groups, q) {
+  q = q.trim().toLowerCase();
+  if (!q) return [];
+  const out = [];
+  for (const g of groups)
+    for (const e of g.entries) {
+      const key = e.key.toLowerCase(), words = (e.words || "").toLowerCase().split(/\s*,\s*/).filter(w => w);
+      const score = key === q ? 100 : key.startsWith(q) ? 90 : words.some(w => w === q) ? 85 :
+        words.some(w => w.startsWith(q)) ? 75 : words.some(w => w.includes(q) || q.includes(w)) ? 65 :
+          e.name.toLowerCase().includes(q) ? 60 : (e.button || "").toLowerCase().includes(q) ? 50 :
+            [e.hint, e.values, e.def].filter(x => x).join(" ").toLowerCase().includes(q) ? 20 : 0;
+      if (score) out.push([score, e.id]);
+    }
+  return out.sort((a, b) => b[0] - a[0]).map(x => x[1]);
+}
+
+// the examples «хочу → что написать»: lines [section, key, value] given by
+// guidePut() (a set of pairs: those pairs only)
 function guideExamples(kind) {
   if (kind === "native") return [
-    { want: "Кнопку — как клавишу", lines: [["", "keys", "f2=F9, f3=F5"]], words: "keys: кнопка=клавиша SDL через запятую." },
-    { want: "Кнопку геймпада — по-другому", lines: [["", "gamepad", "f3=guide, l2=none"]], words: "gamepad: кнопка=кнопка игрового контроллера SDL." },
+    { want: "Кнопку — как клавишу", lines: [["", "keys", "f2=F9, f3=F5"]], words: "keys: «кнопка=клавиша SDL» через запятую; кнопки, которых нет в примере, остаются как были." },
+    { want: "Кнопку геймпада — по-другому", lines: [["", "gamepad", "f3=guide"]], words: "gamepad: «кнопка=кнопка игрового контроллера SDL»; остальные пары остаются." },
     { want: "Ограничить кадры", lines: [["", "fps_limit", "30"]], words: "Не больше 30 кадров в секунду; none — без предела." },
     { want: "Растянуть на весь экран", lines: [["", "scale", "stretch"]], words: "fit — с полями, stretch — весь экран, integer — целый масштаб." },
     { want: "Подписать кнопку по-русски", lines: [["labels.ru", "a", "прыжок"]], words: "Подпись видна на экране «Управление» в опциях игры." },
@@ -1115,9 +1201,16 @@ function guideExamples(kind) {
     { want: "Сменить разрешение", lines: [["", "mode", "1024x768"]], words: "Режим рабочего стола Windows; если игра переключается сама — ещё строки modes." },
     { want: "Ограничить кадры", lines: [["", "fps_limit", "30"]], words: "Не больше 30 кадров в секунду: ровнее, меньше нагрев; none — без предела." },
     { want: "Подписать кнопку по-русски", lines: [["labels.ru", "y", "меню"]], words: "Подпись видна на экране «Управление» в опциях игры." },
-    { want: "Добавить переменную окружения", env: "WINEBARE_FPS=1", lines: [], words: "env — «ИМЯ=значение» через пробел; WINEBARE_FPS=1 пишет кадры в секунду в журнал." },
+    { want: "Добавить переменную окружения", lines: [["", "env", "WINEBARE_FPS=1"]], words: "env — «ИМЯ=значение» через пробел; остальные переменные остаются; WINEBARE_FPS=1 пишет кадры в секунду в журнал." },
     { want: "Вернуть как было", lines: [], words: "Удалите строку — ключ перестанет действовать (действует умолчание). «Сбросить правки» — рецепт игры как был." },
   ];
+}
+
+// an example done: its lines given in turn (null: the text already says so)
+function examplePut(text, kind, x) {
+  let r = null, t = text;
+  for (const [s, k, v] of x.lines) { r = guidePut(t, kind, s, k, v); t = r.text; }
+  return r && r.text !== text ? r : null;
 }
 // RECIPE-TEXT-END
 
@@ -1220,7 +1313,9 @@ function goKey(sec, key) {
 
 // The help by the editor: the key of the cursor's line (or the one picked), all
 // the guide says of it, where it is or a button that writes its line; its entry
-// in the guide marked (and in sight where the guide is a column of its own)
+// in the guide marked (and in sight where the guide is a column of its own).
+// A button of it changes only what it says (guidePut()) and gives a text the
+// device takes as it is: none where the key has no value to write.
 function helpNow() {
   const box = $("#key-help"), ta = W.textArea;
   if (!box || !ta) return;
@@ -1233,11 +1328,12 @@ function helpNow() {
     markEntry(null);
     return;
   }
-  let sec, key, kids = [];
+  let sec, key;
   if (W.pick) ({ sec, key } = W.pick);
   else if (cur.kind === "key") { sec = cur.sec; key = cur.name; }
   if (key === undefined) {
-    const words = cur.kind === "section" ? SECTION_HELP[cur.sec] || "Раздел [" + cur.name + "]: справочнику он неизвестен, его ключи сохраняются как текст." :
+    const words = cur.kind === "section" ? (SECTIONS[W.r.kind] || []).includes(cur.sec) ? SECTION_HELP[cur.sec] :
+      "Раздел [" + cur.name + "]: у рецепта такого вида его нет, его ключи сохраняются как текст." :
       cur.kind === "comment" ? "Комментарий: на игру не действует и не сохраняется." :
         cur.kind === "bad" ? "Строка не читается: нужно «ключ = значение», «[раздел]» или комментарий («;» в начале)." :
           "Поставьте курсор на строку с ключом — здесь появится её описание. Ключ в справочнике — щелчок по нему.";
@@ -1248,43 +1344,49 @@ function helpNow() {
   const e = entryOf(sec, key);
   const mine = keyLines(lines, sec, key);
   const name = (sec ? "[" + sec + "] " : "") + key;
-  if (!e && !sec && (W.schema.obsolete || []).includes(key.toLowerCase())) {
-    box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, h("code", null, name),
-      " — ключ больше не используется: подсказки при запуске игры больше нет. Строку можно удалить."));
-    markEntry(null);
-    return;
-  }
-  if (!e) {
-    box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, h("code", null, name),
-      " — такого ключа справочник не знает: он сохраняется как текст, при сохранении будет замечание. Проверьте, нет ли опечатки."));
-    markEntry(null);
-    return;
-  }
-  const where = mine.length ? h("div", { class: "actions" },
-    h("span", { class: "small" }, "В тексте: строка " + mine.map(l => l.n).join(", ")),
-    W.pick ? h("button", { class: "secondary", type: "button", onclick: () => goKey(sec, key) }, "Перейти к строке") : null,
-    e.list ? h("button", { class: "secondary", type: "button", onclick: () => applyText(ta, keyPut(ta.value, e.sec, e.any ? key : e.key, e.value, true)) },
-      "Добавить ещё строку") : null) :
-    h("div", { class: "actions" }, h("span", { class: "small" }, "В тексте этого ключа нет" +
+  const said = (...kids) => { box.replaceChildren(h("div", { class: "small" }, "Строка " + cur.n), h("p", null, h("code", null, name), ...kids));
+    markEntry(null); };
+  if (!e && !sec && (W.schema.obsolete || []).includes(key.toLowerCase()))
+    return said(" — ключ больше не используется: подсказки при запуске игры больше нет. Строку можно удалить.");
+  if (!e) return said(" — такого ключа справочник не знает: он сохраняется как текст, при сохранении будет замечание. " +
+    "Проверьте, нет ли опечатки.");
+  const k = e.any ? key : e.key, kind = W.r.kind;
+  const put = (r, label, cls) => h("button", { type: "button", class: cls || null, onclick: () => applyText(ta, r) }, label);
+  let where;
+  if (mine.length) {
+    const more = e.list && e.value ? guidePut(ta.value, kind, e.sec, k, e.value, true) : null;
+    where = h("div", { class: "actions" }, h("span", { class: "small" }, "В тексте: строка " + mine.map(l => l.n).join(", ")),
+      W.pick ? h("button", { class: "secondary", type: "button", onclick: () => goKey(sec, key) }, "Перейти к строке") : null,
+      more ? put(more, "Добавить ещё строку «" + k + " = " + e.value + "»", "secondary") :
+        e.list ? h("span", { class: "small" }, "Значение «" + e.value + "» уже есть: другую строку впишите сами.") : null);
+  } else if (e.hidden || !e.value) {
+    where = h("p", { class: "small" }, e.hidden ? "Вписывать не нужно." : "Впишите строку «" + k + " = …» сами: у ключа нет примера значения.");
+  } else if (e.def !== null && e.def === e.value && !e.list) {
+    where = h("div", { class: "actions" }, h("span", { class: "small" }, "Сейчас действует умолчание: " + e.def + "."),
+      put(guidePut(ta.value, kind, e.sec, k, e.value, false), "Вписать «" + k + " = …», чтобы изменить", "secondary"));
+  } else {
+    where = h("div", { class: "actions" }, h("span", { class: "small" }, "В тексте этого ключа нет" +
       (e.def !== null && e.def !== undefined ? ": действует умолчание " + e.def : "") + "."),
-    h("button", { type: "button", onclick: () => applyText(ta, keyPut(ta.value, e.sec, e.any ? key : e.key, e.value, e.list)) },
-      "Вставить строку «" + (e.any ? key + " = " + e.value : e.line) + "»"));
-  kids = [h("div", { class: "small" }, W.pick ? "Из справочника" : "Строка " + cur.n), entryBody(e, true), where];
-  box.replaceChildren(...kids);
+    put(guidePut(ta.value, kind, e.sec, k, e.value, e.list), "Вставить строку «" + k + " = " + e.value + "»"));
+  }
+  box.replaceChildren(h("div", { class: "small" }, W.pick ? "Из справочника" : "Строка " + cur.n), entryBody(e, true), where);
   markEntry(e.id);
 }
 
-// what the guide says of a key (full: also its hint when the guide shows it once for its group)
+// what the guide says of a key: its name, what it does (full: also where its group
+// says it once), its values, default, example, notes (sentences)
 function entryBody(e, full, common) {
+  const facts = [];
+  if (e.values && (full || e.compact !== "button")) facts.push("Значение: " + e.values + ".");
+  if (e.def !== null && e.def !== undefined) facts.push("По умолчанию: " + e.def + ".");
+  if (full && e.recipe !== null && e.recipe !== undefined)
+    facts.push(e.recipe === "" ? "В рецепте игры пусто." : "В рецепте игры: " + e.recipe + ".");
+  facts.push(...(e.notes || []));
   return h("div", { class: "g-body" },
     h("div", { class: "g-head" }, h("code", { class: "g-name" }, e.name), e.button ? h("span", { class: "small" }, " — " + e.button) : null,
       e.required ? h("span", { class: "tag" }, "обязательный") : null),
     full || !common || !common.has(e.hint) ? h("div", { class: "g-hint" }, e.hint) : null,
-    h("div", { class: "small" }, "Значение: " + e.values + (e.def !== null && e.def !== undefined ? ". По умолчанию: " + e.def : "") +
-      (e.recipe !== null && e.recipe !== undefined ? ". В рецепте игры: " + e.recipe : "") + "."),
-    e.note || e.needs || e.device || e.player ? h("div", { class: "small" }, [e.note, e.needs, e.device,
-      e.player ? "у игрока на приставке: " + e.player : null].filter(x => x).join("; ") + ".") : null,
-    h("div", { class: "small" }, "Пример: ", h("code", null, e.line)));
+    h("div", { class: "small" }, facts.join(" "), e.value ? [" Пример: ", h("code", null, e.line)] : null));
 }
 
 function markEntry(id) {
@@ -1292,7 +1394,7 @@ function markEntry(id) {
   if (!g) return;
   for (const x of $$(".g-entry.here", g)) x.classList.remove("here");
   if (!id) return;
-  const el = $$(".g-entry", g).find(x => x.dataset.id === id);
+  const el = $$(".g-entry", g).find(x => x.dataset.id === id && !x.closest("[hidden]"));
   if (!el) return;
   el.classList.add("here");
   const sc = $(".guide-scroll", g);	// a column of its own (a wide window): its entry in sight there
@@ -1304,78 +1406,83 @@ function markEntry(id) {
 
 const WIDE = window.matchMedia ? matchMedia("(min-width: 1000px)") : { matches: true, addEventListener() {} };
 
+// an entry of the guide, a link to its key (a button of [keys]: one line; a
+// label: its button's name, a link of its own)
+function guideEntry(e, common) {
+  const go = ev => { ev.preventDefault(); goKey(e.sec, e.any ? e.key : e.key); };
+  if (e.compact === "label")
+    return h("a", { href: "#", class: "g-entry g-chip", "data-id": e.id, title: e.button || "", onclick: go }, e.key);
+  if (e.compact === "button")
+    return h("a", { href: "#", class: "g-entry g-row g-link", "data-id": e.id, onclick: go },
+      h("code", { class: "g-name" }, e.key), " — " + e.button,
+      h("span", { class: "small" }, [e.def !== null && e.def !== undefined ? " · умолч. " + e.def : "",
+        e.when ? " (при " + e.when + ")" : "", ...(e.other || []).map(n => " · " + n)].join("")));
+  return h("div", { class: "g-entry", "data-id": e.id }, h("a", { href: "#", class: "g-link", onclick: go }, entryBody(e, false, common)));
+}
+
 // «Как редактировать рецепт»: a column beside the editor (a wide window), a block
-// under it that opens (a phone); its search filters the entries and examples
+// under it that opens (a phone). First what to write for what is wanted, then how a
+// recipe is made (folded), then every key by group; the search lists the keys that
+// have the query, best first.
 function guideBox() {
   const ta = W.textArea;
+  const kind = W.r.kind;
   const d = h("details", { class: "guide", id: "guide" });
   d.open = WIDE.matches || !!W.guideOpen;
   d.addEventListener("toggle", () => { if (!WIDE.matches) W.guideOpen = d.open; });
-  const search = h("input", { type: "search", class: "search", placeholder: "Поиск по ключу, кнопке, описанию",
+  const search = h("input", { type: "search", class: "search", placeholder: "Поиск: разрешение, кадры, кнопка, env…",
     autocomplete: "off", "aria-label": "Поиск по справочнику" });
   search.value = W.guideQuery || "";
-  const kind = W.r.kind;
-  const intro = h("div", { class: "g-intro" },
-    h("p", null, "Рецепт — текст настроек игры для приставки (" + (kind === "native" ? "game.ini" : "wine.ini") + "): " +
-      "по строке «ключ = значение». Строки до первого раздела — общие ключи; «[keys]» начинает раздел кнопок, «[labels]» и " +
-      "«[labels.ru]» — подписи кнопок" + (kind === "native" ? ", «[env]» — переменные окружения" : "") + "."),
-    h("p", null, "Ключ-список (reg, modes, saves, needs) пишется по строке на значение. Строка с «;» или «#» в начале — " +
-      "комментарий."),
-    h("p", null, "«Сохранить» записывает в ваши правки только отличия от рецепта игры: её файл на карте не меняется. " +
-      "Удалённая строка перестаёт действовать — действует умолчание. Комментарии и порядок строк не сохраняются: " +
-      "текст снова собирается из рецепта игры."),
-    h("p", null, "Вернуть несохранённое — «Отменить изменения», всё как в рецепте игры — «Сбросить правки». " +
-      "Курсор на строке — её описание рядом; щелчок по ключу ниже — его строка в тексте или «Вставить строку»."));
-  const exBox = h("div", { class: "g-examples" });
-  const exItems = guideExamples(kind).map(x => {
-    const lines = x.env ? ["env = … " + x.env] :
-      x.lines.map(([s, k, v]) => (s ? "[" + s + "] " : "") + k + " = " + v);
-    const act = x.env ? () => applyText(ta, envPut(ta.value, x.env)) :
-      x.lines.length ? () => { let r = null, t = ta.value; for (const [s, k, v] of x.lines) { r = keyPut(t, s, k, v); t = r.text; } applyText(ta, r); } : null;
-    return h("li", { class: "g-ex", "data-q": (x.want + " " + x.words + " " + lines.join(" ")).toLowerCase() },
-      h("b", null, x.want), " → ", lines.flatMap((l, i) => [i ? " " : null, h("code", null, l)]),
-      h("div", { class: "small" }, x.words),
-      act ? h("button", { class: "secondary", type: "button", onclick: act }, "Вписать") : null);
-  });
-  exBox.append(h("h3", null, "Хочу — что написать"), h("ul", null, exItems));
+  const intro = guideIntro(kind);
+  const introBox = h("details", { class: "g-intro" }, h("summary", null, "Как устроен рецепт"),
+    intro.short.map(p => h("p", null, p)),
+    h("details", { class: "g-more" }, h("summary", null, "подробнее"), intro.more.map(p => h("p", null, p))));
+  const exBox = h("div", { class: "g-examples" }, h("h3", null, "Хочу — что написать"), h("ul", null, guideExamples(kind).map(x => {
+    const lines = x.lines.map(([s, k, v]) => (s ? "[" + s + "] " : "") + k + " = " + v);
+    const act = x.lines.length ? () => {
+      const r = examplePut(ta.value, kind, x);
+      if (r) applyText(ta, r);
+      else banner("В тексте уже так: " + lines.join("; ") + ".");
+    } : null;
+    return h("li", { class: "g-ex" }, h("b", null, x.want), " → ", lines.flatMap((l, i) => [i ? " " : null, h("code", null, l)]),
+      act ? h("button", { class: "secondary", type: "button", onclick: act }, "Вписать") : null,
+      h("div", { class: "small" }, x.words));
+  })));
   const groups = W.guide.map(g => {
     const count = {};
     for (const e of g.entries) count[e.hint] = (count[e.hint] || 0) + 1;
     const common = new Set(Object.keys(count).filter(k => count[k] >= 3));
-    const entries = g.entries.map(e => h("div", { class: "g-entry", "data-id": e.id,
-      "data-q": [e.name, e.button, e.hint, e.values, e.def].filter(x => x).join(" ").toLowerCase() },
-    h("a", { href: "#", class: "g-link", onclick: ev => { ev.preventDefault(); goKey(e.sec, e.key); } }, entryBody(e, false, common))));
-    const words = g.words.concat([...common]);
+    const plain = g.entries.filter(e => !e.compact), buttons = g.entries.filter(e => e.compact === "button");
+    const labels = g.entries.filter(e => e.compact === "label");
     return h("section", { class: "g-group", "data-group": g.id }, h("h3", null, g.title),
-      words.map(w => h("p", { class: "small g-words" }, w)),
-      (g.actions || []).map(([name, list]) => list.length > 12 ?
-        h("details", { class: "g-acts" }, h("summary", null, name + " (" + list.length + ")"), h("div", { class: "small" }, list.join(", "))) :
-        h("div", { class: "small g-acts" }, h("b", null, name + ": "), list.join(", "))),
-      entries,
-      (g.presets || []).length ? h("div", { class: "g-presets" }, h("div", { class: "small" }, h("b", null, "Заготовки env")),
-        g.presets.map(p => h("div", { class: "preset", "data-q": (p.name + " " + p.value + " " + p.hint).toLowerCase() },
+      g.words.concat([...common]).map(w => h("p", { class: "small g-words" }, w)),
+      (g.actions || []).length ? h("details", { class: "g-acts" }, h("summary", null, "Что можно назначить кнопке"),
+        g.actions.map(([name, list]) => h("div", { class: "small" }, h("b", null, name + ": "), list.join(", ")))) : null,
+      plain.map(e => guideEntry(e, common)),
+      buttons.length ? h("div", { class: "g-buttons" }, buttons.map(e => guideEntry(e, common))) : null,
+      ["labels.ru", "labels"].map(s => labels.some(e => e.sec === s) ? h("div", { class: "g-chips" },
+        h("code", null, "[" + s + "]"), " ", labels.filter(e => e.sec === s).map(e => guideEntry(e, common))) : null),
+      (g.presets || []).length ? h("details", { class: "g-presets" }, h("summary", null, "Заготовки env (" + g.presets.length + ")"),
+        g.presets.map(p => h("div", { class: "preset" },
           h("button", { class: "secondary", type: "button", onclick: () => applyText(ta, envPut(ta.value, p.value)) }, "добавить"), " ",
           h("b", null, p.name), h("div", { class: "small" }, h("code", null, p.value), " — ", p.hint)))) : null);
   });
-  const none = h("p", { class: "small", hidden: true }, "Ничего не нашлось.");
+  const found = h("div", { class: "g-found", hidden: true });
+  const all = groups.concat([exBox, introBox]);
   const filter = () => {
-    const q = (W.guideQuery || "").toLowerCase();
-    intro.hidden = !!q;
-    let any = false;
-    for (const li of $$(".g-ex", exBox)) { li.hidden = !!q && !li.dataset.q.includes(q); any = any || !li.hidden; }
-    exBox.hidden = !!q && !$$(".g-ex", exBox).some(x => !x.hidden);
-    for (const s of groups) {
-      let n = 0;
-      for (const el of $$(".g-entry, .preset", s)) { el.hidden = !!q && !el.dataset.q.includes(q); if (!el.hidden) n++; }
-      for (const el of $$(".g-words, .g-acts", s)) el.hidden = !!q;
-      s.hidden = !!q && !n;
-      any = any || !s.hidden;
-    }
-    none.hidden = any;
+    const q = W.guideQuery || "";
+    for (const s of all) s.hidden = !!q;
+    found.hidden = !q;
+    if (!q) return found.replaceChildren();
+    const ids = guideSearch(W.guide, q);
+    const byId = new Map(W.guide.flatMap(g => g.entries).map(e => [e.id, e]));
+    found.replaceChildren(ids.length ? h("h3", null, "Найдено: " + ids.length) : h("p", { class: "small" }, "Ничего не нашлось."),
+      ...ids.map(id => { const e = byId.get(id); return guideEntry(Object.assign({}, e, { compact: null }), null); }));
   };
   search.oninput = () => { W.guideQuery = search.value.trim(); filter(); };
   d.append(h("summary", null, "Как редактировать рецепт"),
-    h("div", { class: "guide-scroll" }, h("h2", { class: "guide-title" }, "Как редактировать рецепт"), search, intro, exBox, groups, none));
+    h("div", { class: "guide-scroll" }, h("h2", { class: "guide-title" }, "Как редактировать рецепт"), search, found,
+      exBox, introBox, groups));
   filter();
   return d;
 }
@@ -1390,13 +1497,22 @@ function recipeTab() {
   const gutter = h("pre", { class: "gutter", "aria-hidden": "true" });
   const bad = new Set((W.textErrors || []).map(e => e.line));
   let here = 0;
-  const numbers = () => {
-    const n = ta.value.split("\n").length;
-    if (gutter.childElementCount === n) return;
-    gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("span", { class: bad.has(i + 1) ? "bad" : null }, String(i + 1))));
-    here = 0;
+  // the numbers as far down as the text: room under them for the editor's
+  // horizontal scroll bar (a long line), else its last lines are off theirs
+  const fit = () => {
+    const bar = Math.max(0, ta.offsetHeight - ta.clientHeight);
+    if (gutter.dataset.bar !== String(bar)) { gutter.dataset.bar = bar; gutter.style.paddingBottom = "calc(8px + " + bar + "px)"; }
     gutter.scrollTop = ta.scrollTop;
   };
+  const numbers = () => {
+    const n = ta.value.split("\n").length;
+    if (gutter.childElementCount !== n) {
+      gutter.replaceChildren(...Array.from({ length: n }, (_, i) => h("span", { class: bad.has(i + 1) ? "bad" : null }, String(i + 1))));
+      here = 0;
+    }
+    fit();
+  };
+  if (window.ResizeObserver) new ResizeObserver(() => fit()).observe(ta);
   W.gutterSync = () => { gutter.scrollTop = ta.scrollTop; };
   W.gutterMark = n => {
     if (here === n) return;
@@ -1432,8 +1548,12 @@ function recipeTab() {
       e.key ? [" · ", h("a", { href: "#", class: "about", onclick: ev => { ev.preventDefault(); W.pick = { sec: e.key.sec, key: e.key.key };
         helpNow(); markEntry(entryOf(e.key.sec, e.key.key).id); const b = $("#key-help"); if (b) b.scrollIntoView({ block: "nearest" }); } },
       "о ключе «" + e.key.key + "» в справочнике")] : null)))) : null;
-  const warns = (W.textWarnings || []).length ? h("div", { class: "small" }, "Замечания: ",
-    W.textWarnings.map(w => (w.line ? "строка " + w.line + ": " : "") + w.text).join("; ")) : null;
+  const warns = (W.textWarnings || []).length ? h("div", { class: "small warns" }, "Замечания: ",
+    W.textWarnings.flatMap((w, i) => {
+      const l = w.key ? keyLines(textLines(ta.value), w.key.sec, w.key.name)[0] : null;
+      return [i ? "; " : null, l ? h("a", { href: "#", onclick: ev => { ev.preventDefault(); W.pick = null; goLine(ta, l.n); helpNow(); } },
+        "строка " + l.n) : null, l ? ": " : null, w.text];
+    })) : null;
   const help = h("div", { class: "key-help", id: "key-help", "aria-live": "polite" });
   const guide = guideBox();
   WIDE.onchange = () => { const g = $("#guide"); if (g) g.open = WIDE.matches || !!W.guideOpen; };
@@ -1751,11 +1871,11 @@ function bar() {
   const b = !!W.busy;
   if (W.result && unsaved()) { W.result = false; banner(""); }
   const n = $("#game-note");
-  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." : "";
+  if (n) n.textContent = b ? "Сохраняю…" : textDirty() ? "Текст изменён и не сохранён." : "Изменений нет.";
   const rv = $("#game-revert");
   if (rv) rv.disabled = b || !textDirty();
   const sv = $("#game-save");
-  if (sv) sv.disabled = b;
+  if (sv) sv.disabled = b || !textDirty();	// nothing changed: nothing to save
   // the bar: on «Рецепт», elsewhere while the text is not saved (its «Сохранить» in reach)
   const gb = $("#game-bar");
   if (gb && W.r) gb.hidden = !W.r.editable || (W.tab !== "recipe" && !textDirty() && !b);
@@ -1873,6 +1993,17 @@ function errorKey(text, e) {
   return m && entryOf("", m[1]) ? { sec: "", key: m[1] } : null;
 }
 
+// the server's remarks on a text, each with the key of its line in the text sent
+// ({sec, name}): shown at that key's line of the text of now (after a save the text
+// is made anew, its lines are others)
+function warnKeys(text, warnings) {
+  const ls = textLines(text);
+  return (warnings || []).map(w => {
+    const l = w.line > 0 ? ls[w.line - 1] : null;
+    return { text: w.text, key: l && l.kind === "key" ? { sec: l.sec, name: l.name } : null };
+  });
+}
+
 // the text saved: the server makes the layer of it; true: saved
 async function textSave(version) {
   try { if (!version && await settleUnsure()) return true; } catch (e) { say(e); return false; }
@@ -1885,7 +2016,7 @@ async function textSave(version) {
   if (res.status !== 200) {
     W.guide = W.guide || guideModel(W.schema, W.r.kind, W.r);
     W.textErrors = (j.errors || []).map(e => Object.assign({}, e, { key: errorKey(text, e) }));
-    W.textWarnings = j.warnings || [];
+    W.textWarnings = warnKeys(text, j.warnings);
     if (W.tab !== "recipe") W.tab = "recipe";
     renderTab();
     banner(j.error, true);
@@ -1893,7 +2024,7 @@ async function textSave(version) {
     if (first && W.textArea) { goLine(W.textArea, first.line); helpNow(); }
     return false;
   }
-  W.textWarnings = j.warnings || [];
+  W.textWarnings = warnKeys(text, j.warnings);	// (the text is made anew: their lines are found by their keys)
   const kept = j.comments_dropped ? " Комментарии и порядок строк не сохраняются: текст снова собран из рецепта игры." : "";
   applied(j, (j.unchanged ? "Изменений нет: правки рецепта остались как были." : savedWords(j)) + kept);
   return true;
@@ -2272,6 +2403,14 @@ pages.update = () => {
 
 $("#install-rescan").onclick = () => scanInstall();
 $("#log-close").onclick = () => closeLog();
+// «Переносить строки» of the log: the choice kept; none made: broken on a narrow
+// window (a phone), scrolled inside the log on a wide one
+{
+  const wrap = $("#log-wrap"), kept = localStorage.getItem("logWrap");
+  const set = on => { wrap.checked = on; logView.classList.toggle("wrap", on); };
+  set(kept !== null ? kept === "1" : !!(window.matchMedia && matchMedia("(max-width: 699px)").matches));
+  wrap.onchange = () => { localStorage.setItem("logWrap", wrap.checked ? "1" : "0"); set(wrap.checked); };
+}
 $("#game-save").onclick = () => saveText();
 $("#game-revert").onclick = revertText;
 $("#game-adopt").onclick = adoptGame;

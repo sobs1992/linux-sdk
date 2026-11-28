@@ -1917,6 +1917,19 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(s, 404, d)
         self.assertFalse(os.path.exists(os.path.join(GAMES, "recipes")))
         self.assertEqual(BARE_APP.lines, [])
+        # its body not read: the answer closes the connection (what is left of it is no next request)
+        body = b"mode = 640x480\nGET /api/status HTTP/1.1\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", PORT), timeout=10) as so:
+            so.sendall(b"PUT /api/recipe/pirates/layer HTTP/1.1\r\n" + HOSTB +
+                       b"Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            answer = b""
+            while True:
+                b = so.recv(4096)
+                if not b:
+                    break
+                answer += b
+        self.assertTrue(answer.startswith(b"HTTP/1.1 404"), answer[:80])
+        self.assertEqual(answer.count(b"HTTP/1.1 "), 1, answer)	# one answer, then closed
 
     def test_effective_source(self):
         """the effective ini: bare_app's file once it merged the layer, else the
@@ -2052,6 +2065,11 @@ class RecipeTest(unittest.TestCase):
                 with self.subTest(mode=mode):
                     self.setUp()
                     set_layer(self, "pirates", {"keys": {"y": "esc"}})
+                    with open(self.layer()) as f:	# a layer of another day: put back as it was, byte for byte
+                        old = re.sub(r"bare-web \d{4}-\d\d-\d\d \d\d:\d\d", "bare-web 2000-01-01 00:00", f.read())
+                    with open(self.layer(), "w") as f:
+                        f.write(old)
+                    v0 = jreq("GET", "/api/recipe/pirates")[1]["layer_version"]
                     layer, conf = open(self.layer()).read(), open(ENV["BARE_WEB_CONF"]).read()
                     del BARE_APP.lines[:], BARE_APP.taken_back[:]
                     BARE_APP.importing = mode
@@ -2059,6 +2077,7 @@ class RecipeTest(unittest.TestCase):
                     self.assertEqual(s, 503, r)
                     self.assertIn("не применила настройки, ничего не изменено", r["error"])
                     self.assertEqual(open(self.layer()).read(), layer)
+                    self.assertEqual(jreq("GET", "/api/recipe/pirates")[1]["layer_version"], v0)	# a page's version still good
                     imp = [l for l in BARE_APP.lines if l.startswith("import-settings ")][0].split(" ", 1)[1]
                     if mode == "late":
                         time.sleep(1.0)
@@ -3080,8 +3099,9 @@ class TextTest(unittest.TestCase):
         """hint and hint.ru (the start's hint, gone from bare_app): a recipe that still
         has them is taken as it is, silently; one that adds or changes them is saved
         with one soft warning each («больше не используется»), no error"""
+        with open(self.base(), "w", encoding="utf-8") as f:	# a recipe of before (the card's may have them)
+            f.write(lines_add(lines_add(self.base_text, "", "hint = A  click"), "", "hint.ru = A  клик"))
         base = self.text()
-        self.assertIn("\nhint = ", base)	# bare_app's wine.ini still has them
         s, r = text_put("txt", base)
         self.assertEqual((s, r.get("unchanged"), r["warnings"]), (200, True, []), r)
         t = lines_set(lines_set(base, "", "hint", "A  jump"), "", "hint.ru", "A  прыжок")
@@ -3099,11 +3119,15 @@ class TextTest(unittest.TestCase):
         self.assertEqual(file_lines(self.layer()), ["hint =", "hint.ru ="])
 
     def test_unknown_key_named_as_written(self):
-        """the warning of a key the schema does not know names it as the text does"""
-        s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))
+        """the warning of a key the schema does not know names it as the text does;
+        [env] of a game.ini has no names to know (any variable): no warning"""
+        s, r = text_put("txtn", lines_add(self.text("txtn"), "labels", "Foo_Bar = x"))
         self.assertEqual(s, 200, r)
-        self.assertTrue(any("[env] SDL_RENDER_DRIVER" in w["text"] for w in r["warnings"]), r["warnings"])
-        self.assertFalse(any("sdl_render_driver" in w["text"] for w in r["warnings"]), r["warnings"])
+        self.assertTrue(any("[labels] Foo_Bar" in w["text"] for w in r["warnings"]), r["warnings"])
+        self.assertFalse(any("foo_bar" in w["text"] for w in r["warnings"]), r["warnings"])
+        self.setUp()
+        s, r = text_put("txtn", lines_add(self.text("txtn"), "env", "SDL_RENDER_DRIVER = software"))
+        self.assertEqual((s, r["warnings"]), (200, []), r)
 
     def test_odd_characters_named(self):
         """an invisible character in a key's name: named with its code"""
@@ -3244,6 +3268,21 @@ class PageTest(unittest.TestCase):
                 if value == "" and not add:	# (an empty value: a line the readers take as an empty key)
                     want[k] = ""
                 self.assertEqual(new_m, want, new)
+                # a new line: right after the last line of that key (a list's next value), else
+                # after the last key line of its section
+                if len(new.split("\n")) > len(text.split("\n")):
+                    cur, of_key, of_sec = "", None, None
+                    for i, l in enumerate(text.split("\n")):
+                        st = l.strip()
+                        if st.startswith("["):
+                            cur = st[1:st.find("]")].strip().lower() if "]" in st else st[1:].strip().lower()
+                        elif cur == sec.lower() and "=" in st and not st.startswith((";", "#")):
+                            of_sec = i
+                            if st.partition("=")[0].strip().lower() == key.lower():
+                                of_key = i
+                    want_at = of_key if of_key is not None else of_sec
+                    if want_at is not None:
+                        self.assertEqual(r["n"] - 1, want_at + 1, (name, new.split("\n")[max(0, want_at - 1):want_at + 3]))
                 # every other line kept, in order
                 ol, nl = text.split("\n"), new.split("\n")
                 changed = [i for i in range(min(len(ol), len(nl))) if ol[i] != nl[i]]
@@ -3282,20 +3321,27 @@ class PageTest(unittest.TestCase):
         for v, new in zip(cases, got):
             with self.subTest(v):
                 env = bw.ini_sections(bw.ini_parse(new))[""]["env"].split()
-                name = v.split("=")[0]
-                self.assertEqual(env, [x for x in old if x.split("=")[0] != name] + [v])
+                name = v.split("=")[0]	# its variable given the new value where it is, else added at the end
+                self.assertEqual(env, [v if x.split("=")[0] == name else x for x in old] +
+                                 ([] if any(x.split("=")[0] == name for x in old) else [v]))
         got = self.recipe_js("envPut('name = a\\n[keys]\\na = b\\n', 'WINEBARE_FPS=1').text", None)
         self.assertEqual(bw.ini_sections(bw.ini_parse(got))[""]["env"], "WINEBARE_FPS=1")
 
-    @unittest.skipUnless(shutil.which("node"), "no node")
-    def test_guide_complete(self):
-        """the guide «Как редактировать рецепт» has every key of schema.json with its
-        hint (wine.ini and game.ini), every env preset, every button's name and
-        note; each line it writes is one the server takes"""
+    def guide_schema(self):
         with open(os.path.join(STATIC, "schema.json"), encoding="utf-8") as f:
             schema = json.load(f)
         acts, defs = bw.wine_tables()
         schema["actions"], schema["start_select"] = acts, False
+        return schema
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_guide_complete(self):
+        """the guide «Как редактировать рецепт» has every key of schema.json with its
+        hint (wine.ini and game.ini), its values (a number's other words too), every
+        env preset, every button's name and note; each line it writes is one the
+        server takes without an error or a remark"""
+        schema = self.guide_schema()
+        acts = schema["actions"]
         for kind, lst in (("wine", schema["wine"]), ("native", schema["game"])):
             with self.subTest(kind):
                 r = {"defaults": bw.defaults_of(kind), "base": {},
@@ -3307,10 +3353,15 @@ class PageTest(unittest.TestCase):
                     self.assertIsNotNone(ent, e)
                     self.assertEqual(ent["hint"], e["hint"])
                     self.assertTrue(ent["line"].startswith(e["key"] + " = "), ent)
-                    if not e.get("hidden"):
+                    for w in e.get("also", []):	# «или none, 0»
+                        self.assertIn(w, ent["values"], ent)
+                    if e.get("hidden"):
+                        self.assertEqual(ent["value"], "", ent)	# an old key: nothing to write
+                    else:
                         self.assertTrue(ent["value"], ent)
-                        prob, _ = bw.value_problem(kind, e["section"], e["key"], ent["value"])
-                        self.assertIsNone(prob, (ent["line"], prob))
+                        self.assertEqual(bw.value_problem(kind, e["section"], e["key"], ent["value"]), (None, None), ent["line"])
+                    for n in ent["notes"]:	# sentences
+                        self.assertTrue(n[0].isupper() and n.endswith("."), n)
                 self.assertEqual(len([x for x in entries.values() if not x.get("any")]), len(lst))
                 words = " ".join(w for g in groups for w in g["words"])
                 if kind == "wine":
@@ -3320,9 +3371,9 @@ class PageTest(unittest.TestCase):
                         ent = entries["keys/" + c["key"]]
                         self.assertEqual(ent["button"], c["ru"])
                         if c.get("note"):
-                            self.assertEqual(ent["note"], c["note"])
-                    self.assertEqual(entries["keys/a"]["player"], "как B")
-                    self.assertEqual(entries["keys/x"]["player"], "ничего")
+                            self.assertIn(c["note"][0].upper() + c["note"][1:] + ".", ent["notes"])
+                    self.assertIn("У игрока на приставке: как B.", entries["keys/a"]["notes"])
+                    self.assertIn("У игрока на приставке: ничего.", entries["keys/x"]["notes"])
                     self.assertIn("a=b,x=-", words)	# the player's own buttons, said once
                     if acts:
                         names = {a["name"] for a in acts}
@@ -3330,15 +3381,139 @@ class PageTest(unittest.TestCase):
                         self.assertEqual(listed, names)
                         self.assertEqual(entries["keys/l1"]["def"], "pgup")
                 else:
-                    self.assertTrue(any(e.get("any") and e["sec"] == "env" for e in entries.values()))
-                # the examples: each line one the server takes
+                    any_env = [e for e in entries.values() if e.get("any") and e["sec"] == "env"]
+                    self.assertEqual(len(any_env), 1)
+                    self.assertEqual(bw.value_problem(kind, "env", any_env[0]["key"], any_env[0]["value"]), (None, None))
                 ex = self.recipe_js("guideExamples(D)", kind)
                 self.assertTrue(6 <= len(ex) <= 8, len(ex))
                 for x in ex:
                     for s, k, v in x["lines"]:
-                        self.assertIsNone(bw.value_problem(kind, s, k, v)[0], (s, k, v))
-                    if x.get("env"):
-                        self.assertIsNone(bw.value_problem(kind, "", "env", x["env"])[0])
+                        self.assertEqual(bw.value_problem(kind, s, k, v), (None, None), (s, k, v))
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_guide_says_only_its_kind(self):
+        """the guide of a kind of recipe names only its sections and keys: wine.ini has
+        [keys], reg, modes, saves; game.ini has [env], needs, keys, gamepad (bare_app's
+        wine.c, native.c); its introduction, groups and examples say nothing of the
+        other's"""
+        schema = self.guide_schema()
+        names = {"wine": {e["key"] for e in schema["wine"]} | set(schema.get("obsolete", [])),
+                 "native": {e["key"] for e in schema["game"]} | set(schema.get("obsolete", []))}
+        secs = self.recipe_js("SECTIONS", None)
+        for kind, lst in (("wine", schema["wine"]), ("native", schema["game"])):
+            with self.subTest(kind):
+                self.assertEqual(sorted(secs[kind]), sorted({e["section"] for e in lst if e["section"]} |
+                                                            ({"env"} if kind == "native" else set())))
+                r = {"defaults": bw.defaults_of(kind), "base": {}, "player_controls": {}}
+                intro, groups, ex = self.recipe_js("[guideIntro(D[1]), guideModel(D[0], D[1], D[2]), guideExamples(D[1])]",
+                                                   [schema, kind, r])
+                texts = intro["short"] + intro["more"] + [w for g in groups for w in g["words"]] + \
+                    [x["want"] + " " + x["words"] for x in ex] + \
+                    [("[%s] " % s if s else "") + "%s = %s" % (k, v) for x in ex for s, k, v in x["lines"]] + \
+                    [e["hint"] for g in groups for e in g["entries"] if e.get("any")]
+                other = (names["native"] if kind == "wine" else names["wine"]) - names[kind]
+                for text in texts:
+                    for s in re.findall(r"\[([A-Za-z0-9_.]+)\]", text):
+                        self.assertIn(s.lower(), secs[kind], (kind, text))
+                    bare = re.sub(r"\[[A-Za-z0-9_.]+\]", " ", text)
+                    for k in other:
+                        self.assertIsNone(re.search(r"(?<![\w.])%s(?![\w.])" % re.escape(k), bare), (kind, k, text))
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_guide_search_in_russian(self):
+        """the guide's search by Russian words: the key wanted comes first"""
+        schema = self.guide_schema()
+        cases = {"wine": [("разрешение", "/mode"), ("размер экрана", "/mode"), ("кадры", "/fps_limit"),
+                          ("фпс", "/fps_limit"), ("растянуть", "/scale"), ("масштаб", "/scale"), ("пропорции", "/scale"),
+                          ("яркость", "/gamma"), ("мышь", "/mouse"), ("курсор", "/cursor"), ("сохранения", "/saves"),
+                          ("запуск", "/exe"), ("переменная", "/env"), ("реестр", "/reg"), ("язык", "/locale"),
+                          ("крестовина", "keys/dpad"), ("скорость курсора", "keys/cursor_speed"), ("свернуть", "/minimize")],
+                 "native": [("переназначить", "/keys"), ("кнопки", "/keys"), ("геймпад", "/gamepad"),
+                            ("предел кадров", "/fps_limit"), ("переменная", "env/*"), ("окружение", "env/*"),
+                            ("гироскоп", "/gyro"), ("растянуть", "/scale")]}
+        for kind, qs in cases.items():
+            r = {"defaults": bw.defaults_of(kind), "base": {}, "player_controls": {}}
+            got = self.recipe_js("(() => { const g = guideModel(D[0], D[1], D[2]); return D[3].map(q => guideSearch(g, q)); })()",
+                                 [schema, kind, r, [q for q, _ in qs]])
+            for (q, want), ids in zip(qs, got):
+                with self.subTest(kind=kind, q=q):
+                    self.assertTrue(ids and ids[0] == want, (q, ids[:5]))
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_guide_actions_every_recipe(self):
+        """Every action of the guide on every recipe of the repository: «Вставить строку»
+        of every key the text has not, «Добавить ещё строку» of every list, every
+        example («Вписать»), every env preset. Each (a) changes only what it names and
+        loses nothing: a set of pairs (keys, gamepad, env) keeps the pairs it does not
+        name; (b) gives a text the server takes with no error and no remark; (c) makes
+        no list value twice; what bare_app makes of the text saved (ini_layer.c and
+        ini.c here) differs from the recipe only in the key named"""
+        schema = self.guide_schema()
+        files = sorted(set(
+            [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(SDK, "games")) for f in fs
+             if f in ("wine.ini", "game.ini")] + [os.path.join(BARE_APP_SRC, "ports", "wine", "wine.ini")]))
+        self.assertGreater(len(files), 30)
+        sets = {"wine": {"env": (r"[ \t]+", True)}, "native": {"keys": (r"[ \t]*,[ \t]*", False),
+                                                                 "gamepad": (r"[ \t]*,[ \t]*", False)}}
+        d = os.path.join(TOP, "actions")
+        os.makedirs(d, exist_ok=True)
+        n_done = 0
+        for f in files:
+            kind = "native" if f.endswith("game.ini") else "wine"
+            with open(f, encoding="utf-8") as fh:
+                src = fh.read()
+            base = bw.ini_parse(src)
+            text = bw.merge_text(src, [])
+            r = {"defaults": bw.defaults_of(kind), "base": bw.ini_sections(base), "player_controls": {}}
+            prog = """(() => {
+              const g = guideModel(D[0], D[1], D[2]), t = D[3], ls = textLines(t), out = [];
+              for (const e of g.flatMap(x => x.entries)) {
+                if (e.hidden || !e.value) continue;
+                const there = keyLines(ls, e.sec, e.key).length > 0;
+                if (!there) out.push(["insert " + e.id, [[e.sec, e.key]], guidePut(t, D[1], e.sec, e.key, e.value, e.list)]);
+                else if (e.list) out.push(["add " + e.id, [[e.sec, e.key]], guidePut(t, D[1], e.sec, e.key, e.value, true)]);
+              }
+              for (const x of guideExamples(D[1])) if (x.lines.length)
+                out.push(["example " + x.want, x.lines.map(l => [l[0], l[1]]), examplePut(t, D[1], x)]);
+              for (const p of D[0].env_presets || []) if (D[1] === "wine")
+                out.push(["preset " + p.name, [["", "env"]], envPut(t, p.value)]);
+              return out;
+            })()"""
+            acts = self.recipe_js(prog, [schema, kind, r, text])
+            bpath = os.path.join(d, os.path.basename(f))
+            with open(bpath, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            before = read_meaning(text)
+            for what, named, res in acts:
+                with self.subTest(recipe=os.path.relpath(f, SDK), action=what):
+                    if res is None:	# nothing to do: the text says so already (an example) or a list has that value
+                        continue
+                    new = res["text"]
+                    entries, want, errors, warnings = bw.text_layer(kind, new, base)
+                    self.assertEqual((errors, warnings), ([], []), new.split("\n")[res["n"] - 1])
+                    lpath = os.path.join(d, "layer.ini")
+                    with open(lpath, "w", encoding="utf-8") as fh:
+                        fh.write(bw.layer_text(entries, "g", bpath) if entries else "")
+                    if not entries:
+                        os.remove(lpath)
+                    after = effective_meaning(bpath, lpath)
+                    self.assertEqual(after, read_meaning(new))
+                    keys = {(s.lower(), k if s.lower() == "env" else k.lower()) for s, k in named}
+                    changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+                    self.assertLessEqual(changed, keys, what)
+                    for s, k in named:
+                        kk = (s.lower(), k if s.lower() == "env" else k.lower())
+                        v = after.get(kk)
+                        if isinstance(v, tuple):	# (c) no value twice
+                            self.assertEqual(len(v), len(set(v)), v)
+                        sp = sets[kind].get(k.lower()) if not s else None
+                        if sp and before.get(kk):	# (a) the pairs not named kept
+                            nm = (lambda p: p.split("=")[0].strip()) if sp[1] else (lambda p: p.split("=")[0].strip().lower())
+                            old = {nm(p): p for p in re.split(sp[0], before[kk]) if p}
+                            now = {nm(p): p for p in re.split(sp[0], v) if p}
+                            self.assertLessEqual(set(old), set(now), (before[kk], v))
+                    n_done += 1
+        self.assertGreater(n_done, 1000)
 
     def test_no_forms_left(self):
         """the forms are gone: no word of their tabs, their saves or their windows

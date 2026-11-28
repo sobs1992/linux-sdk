@@ -1319,6 +1319,8 @@ def value_problem(kind, s, k, v):
     if v[:1] in (";", "#") or COMMENT_RE.search(v):
         return "%s: «;» или «#» после пробела читается как комментарий" % k, None
     e = schema_keys(kind).get((s, k))
+    if e is None and kind == "native" and s == "env":	# [env] of a game.ini: any variable's name (native.c)
+        return None, None
     if e is None and not s and k in schema().get("obsolete", []):	# the start's hint, gone from bare_app
         return None, "%s: ключ больше не используется (подсказки при запуске игры больше нет), строку можно удалить" % name
     if e is None:
@@ -2128,17 +2130,18 @@ def wait_effective(r, before, timeout=2.0):
         time.sleep(0.05)
 
 
-def put_layer(r, entries):
+def put_layer(r, entries, raw=None):
     """the layer's file: entries (only what differs) written, none: the file
-    removed; then bare_app reads the game's ini again. Returns whether
-    bare_app was told"""
+    removed; then bare_app reads the game's ini again. raw: the file's bytes
+    of before as they were (restore_layer(): its version, the page's
+    X-Layer-Version, the same again). Returns whether bare_app was told"""
     why = card_problem()
     if why:
         raise Refused(503, why)
     if os.path.islink(r.layer_dir) or os.path.islink(RECIPES) or \
             (os.path.lexists(r.layer_path) and not os.path.isfile(r.layer_path)) or os.path.islink(r.layer_path):
         raise Refused(409, "Папка правок %s — ссылка или не файл: не трогаю." % r.layer_dir)
-    text = layer_text(entries, r.folder, r.base_path) if entries else None
+    text = raw if raw else layer_text(entries, r.folder, r.base_path) if entries else None
     if text and len(text.encode()) > LAYER_MAX:
         raise Refused(413, "Правок слишком много (больше 64 КБ).")
     try:
@@ -2305,7 +2308,7 @@ def restore_layer(r, raw):
         if raw is None:
             put_layer(r, [])
         else:
-            put_layer(r, ini_parse(raw))
+            put_layer(r, ini_parse(raw), raw)
     except Refused as e:
         log.warning("layer %s not put back: %s", r.folder, e)
         return False
