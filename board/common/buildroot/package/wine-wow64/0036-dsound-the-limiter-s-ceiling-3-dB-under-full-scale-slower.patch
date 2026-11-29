@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Sun, 29 Nov 2026 22:10:00 +0100
+Subject: [PATCH] dsound: the limiter's ceiling 3 dB under full scale, its
+ ramp and release slower; settings and a dump of the mix.
+
+Heard on the GO Ultra's speaker as clipping in loud moments, at any
+volume: Syberia's dialogues and bell, Corsairs' video after leaving
+Oxbay, Swashbucklers' talk (all three DirectSound games). Measured on
+Syberia's hotel scene (the mix before the limiter dumped by this patch,
+what reaches the DAC by alsa-lib's file plugin): the mix is clean (no
+sample cut, no inter-sample peak over full scale, the 16-point resampler
+flat with THD+N -50 dB at 10 kHz), its dialogue peaks at 1.0 and the old
+limiter took at most 0.7 dB off (1 % of the frames): the DAC got peaks
+at -0.2 dBFS, nothing for the limiter to fix. What distorts is past the
+digital side (the codec or its amplifier on peaks near full scale, its
+volume after that stage: the user heard it at a low volume too), and
+NFS Underground, played 6 dB lower (MixGain -6), was heard clean.
+
+So the mix is kept 3 dB under full scale ("LimitCeiling", dB, default -3;
+-0.2 as before): material under the ceiling passes bit for bit, a louder
+peak is taken down by a ramp over the 192 frames before it (4 ms; the
+output lags by as many, was 64 = 1.3 ms) and the gain comes back over
+0.3 s (was 0.1): a slower gain, no faster than 0.5 % a frame. On the
+hotel scene 10 % of the frames are under 1, the least gain -3.5 dB.
+"LimitAhead" (frames, at most 256) and "LimitRelease" (seconds) set the
+other two, all three from HKCU\Software\Wine\DirectSound or the game's
+AppDefaults; WINEDSOUND_LIMIT_CEILING (dB) overrides the ceiling for one
+game from its environment. WINEDSOUND_DUMP names a file (a Windows path)
+the mix is appended to as it comes to the limiter (floats, the device's
+channels and rate), for measurements; off without it.
+---
+--- a/dlls/dsound/dsound.c
++++ b/dlls/dsound/dsound.c
+@@ -236,6 +236,8 @@
+         if(device->mmdevice)
+             IMMDevice_Release(device->mmdevice);
+         CloseHandle(device->sleepev);
++        if (device->mix_dump && device->mix_dump != INVALID_HANDLE_VALUE)
++            CloseHandle(device->mix_dump);
+         free(device->tmp_buffer);
+         free(device->cp_buffer);
+         free(device->buffer);
+--- a/dlls/dsound/dsound_main.c
++++ b/dlls/dsound/dsound_main.c
+@@ -84,6 +84,10 @@
+ int ds_hel_buflen = 32768 * 2;
+ enum ds_resampler ds_resampler = DS_RESAMPLER_SINC;
+ float ds_mix_gain = 1.0f;
++float ds_limit_ceiling = 0.708f;	/* -3 dBFS */
++float ds_limit_release = 0.3f;
++UINT ds_limit_ahead = 192;		/* 4 ms at 48 kHz */
++char ds_mix_dump[MAX_PATH];
+ 
+ /*
+  * Get a config key from either the app-specific or the default config
+@@ -159,12 +163,55 @@
+         ds_mix_gain = pow(10.0, db / 20.0);
+     }
+ 
++    /* "LimitCeiling": the most the mix may reach, in dB under full scale
++     * (-3: 0.71; -0.2 as before 2026-11-29); "LimitRelease": the seconds the
++     * limiter's gain takes back towards 1; "LimitAhead": its look-ahead,
++     * frames (the ramp down to a peak, and the delay) */
++    if (!get_config_key( hkey, appkey, "LimitCeiling", buffer, MAX_PATH ))
++    {
++        double db = atof(buffer);
++
++        if (db < -20.0) db = -20.0;
++        if (db > 0.0) db = 0.0;
++        ds_limit_ceiling = pow(10.0, db / 20.0);
++    }
++    if (!get_config_key( hkey, appkey, "LimitRelease", buffer, MAX_PATH ))
++    {
++        double s = atof(buffer);
++
++        ds_limit_release = s < 0.01 ? 0.01f : s > 5.0 ? 5.0f : s;
++    }
++    if (!get_config_key( hkey, appkey, "LimitAhead", buffer, MAX_PATH ))
++    {
++        int n = atoi(buffer);
++
++        ds_limit_ahead = n < 1 ? 1 : n > LIMIT_AHEAD_MAX ? LIMIT_AHEAD_MAX : n;
++    }
++    /* WINEDSOUND_LIMIT_CEILING (dB, as LimitCeiling, over it): to hear one
++     * game with another ceiling from its wine.ini's env, nothing left in
++     * the registry after */
++    if (GetEnvironmentVariableA( "WINEDSOUND_LIMIT_CEILING", buffer, MAX_PATH ) &&
++        strlen(buffer) < MAX_PATH - 1)
++    {
++        double db = atof(buffer);
++
++        if (db < -20.0) db = -20.0;
++        if (db > 0.0) db = 0.0;
++        ds_limit_ceiling = pow(10.0, db / 20.0);
++    }
++    /* WINEDSOUND_DUMP: a file (a Windows path, Z:\... for a Unix one) the
++     * mix goes to as it comes to the limiter, for measurements */
++    if (!GetEnvironmentVariableA( "WINEDSOUND_DUMP", ds_mix_dump, MAX_PATH ) ||
++        strlen(ds_mix_dump) >= MAX_PATH - 1)
++        ds_mix_dump[0] = 0;
++
+     if (appkey) RegCloseKey( appkey );
+     if (hkey) RegCloseKey( hkey );
+ 
+     TRACE("ds_hel_buflen = %d, resampler %s\n", ds_hel_buflen, ds_resampler == DS_RESAMPLER_FIR ? "fir" :
+           ds_resampler == DS_RESAMPLER_LINEAR ? "linear" : "sinc");
+-    TRACE("mix gain %f\n", ds_mix_gain);
++    TRACE("mix gain %f, limiter ceiling %f ahead %u release %f, dump %s\n", ds_mix_gain, ds_limit_ceiling,
++          ds_limit_ahead, ds_limit_release, debugstr_a(ds_mix_dump));
+ }
+ 
+ static const char * get_device_id(LPCGUID pGuid)
+--- a/dlls/dsound/dsound_private.h
++++ b/dlls/dsound/dsound_private.h
+@@ -38,6 +38,14 @@
+ enum ds_resampler { DS_RESAMPLER_SINC, DS_RESAMPLER_LINEAR, DS_RESAMPLER_FIR };
+ extern enum ds_resampler ds_resampler;
+ extern float ds_mix_gain;
++/* the output limiter's settings (mixer.c, DSOUND_Limit): its ceiling (full
++ * scale's share), its look-ahead (frames, up to LIMIT_AHEAD_MAX) and its
++ * release (seconds); a file the mix goes to before it, for measurements */
++#define LIMIT_AHEAD_MAX 256
++#define LIMIT_CHANNELS 8
++extern float ds_limit_ceiling, ds_limit_release;
++extern UINT ds_limit_ahead;
++extern char ds_mix_dump[MAX_PATH];
+ 
+ /*****************************************************************************
+  * Predeclare the interface implementation structures
+@@ -102,12 +110,14 @@
+      * limiter_channels (0 at the start), its release envelope, the frames
+      * held back, the least envelope over the look-ahead (a deque of
+      * values and their frame numbers) and the gains averaged over it */
+-    UINT                        limiter_channels, limiter_pos, limiter_head, limiter_count, limiter_frame;
++    UINT                        limiter_channels, limiter_ahead, limiter_pos, limiter_head, limiter_count,
++                                limiter_frame;
+     float                       limiter_env, limiter_sum;
+-    float                       limiter_delay[64 * 8];
+-    float                       limiter_min[64];
+-    float                       limiter_dq[65];
+-    UINT                        limiter_dq_frame[65];
++    float                       limiter_delay[LIMIT_AHEAD_MAX * LIMIT_CHANNELS];
++    float                       limiter_min[LIMIT_AHEAD_MAX];
++    float                       limiter_dq[LIMIT_AHEAD_MAX + 1];
++    UINT                        limiter_dq_frame[LIMIT_AHEAD_MAX + 1];
++    HANDLE                      mix_dump;	/* ds_mix_dump's file, 0 not open yet */
+ 
+     /* DirectSound3DListener fields */
+     DS3DLISTENER                ds3dl;
+--- a/dlls/dsound/mixer.c
++++ b/dlls/dsound/mixer.c
+@@ -851,33 +851,58 @@
+  *   =[Reformat]=> device->buffer (device format, skipped on float)
+  */
+ /*
+- * The mix kept under full scale, as Windows' audio engine keeps it with a
++ * The mix kept under the ceiling, as Windows' audio engine keeps it with a
+  * limiter. Without it the sum of a game's buffers was cut off at full
+  * scale (NFS Underground's music, engine and crashes in a race). The gain
+- * needed to keep a frame's loudest channel under LIMIT_CEILING is reached
+- * by a ramp over the LIMIT_AHEAD frames before it (the output lags the mix
+- * by as many, 1.3 ms at 48 kHz) and comes back towards 1 over about
+- * LIMIT_RELEASE_S: no corner in the wave at the peak, which a gain dropped
+- * at the peak itself made (heard as clipping when sounds piled up, as they
+- * do all through a race). The ramp: the release envelope's least value over
+- * the last LIMIT_AHEAD + 1 frames (a deque), averaged over the last
+- * LIMIT_AHEAD of those; every average a frame's gain takes in holds the
+- * envelope's value at the frame. ds_mix_gain ("MixGain") scales the mix
+- * first.
++ * needed to keep a frame's loudest channel under ds_limit_ceiling is
++ * reached by a ramp over the ds_limit_ahead frames before it (the output
++ * lags the mix by as many) and comes back towards 1 over about
++ * ds_limit_release seconds: no corner in the wave at the peak, which a
++ * gain dropped at the peak itself made. The ramp: the release envelope's
++ * least value over the last ahead + 1 frames (a deque), averaged over the
++ * last ahead of those; every average a frame's gain takes in holds the
++ * envelope's value at the frame, so no frame passes the ceiling. Below the
++ * ceiling the gain stays 1: the mix passes as it is, only later.
++ * ds_mix_gain ("MixGain") scales the mix first.
++ *
++ * The ceiling is under full scale (LimitCeiling, -3 dB) and the ramp and
++ * the release are slower (4 ms, 0.3 s) since 2026-11-29: Syberia's
++ * dialogues, its bell, Corsairs' videos, Swashbucklers' talk sat with
++ * their peaks at -0.2 dBFS; heard on the GO Ultra as clipping on loud
++ * moments at any volume.
+  */
+-#define LIMIT_CEILING 0.977f	/* -0.2 dBFS */
+-#define LIMIT_RELEASE_S 0.1f
+-#define LIMIT_AHEAD 64
+-#define LIMIT_CHANNELS 8
+-#define LIMIT_DQ (LIMIT_AHEAD + 1)
++#define LIMIT_DQ (LIMIT_AHEAD_MAX + 1)
++
++/* the mix as it comes to the limiter, appended to ds_mix_dump (floats, the
++ * device's channels and rate): a measurement, off unless WINEDSOUND_DUMP */
++static void DSOUND_DumpMix(DirectSoundDevice *device, const float *buf, DWORD frames)
++{
++    DWORD written;
++
++    if (!ds_mix_dump[0] || device->mix_dump == INVALID_HANDLE_VALUE)
++        return;
++    if (!device->mix_dump)
++    {
++        device->mix_dump = CreateFileA(ds_mix_dump, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
++                                       FILE_ATTRIBUTE_NORMAL, NULL);
++        if (!device->mix_dump) device->mix_dump = INVALID_HANDLE_VALUE;
++        if (device->mix_dump == INVALID_HANDLE_VALUE)
++        {
++            WARN("%s: cannot open\n", ds_mix_dump);
++            return;
++        }
++    }
++    WriteFile(device->mix_dump, buf, frames * device->pwfx->nChannels * sizeof(float), &written, NULL);
++}
+ 
+ static void DSOUND_Limit(DirectSoundDevice *device, float *buf, DWORD frames)
+ {
+-    UINT channels = device->pwfx->nChannels, c, k;
+-    float release = 1.0f / (LIMIT_RELEASE_S * device->pwfx->nSamplesPerSec);
+-    float env, gain, scale = ds_mix_gain;
++    UINT channels = device->pwfx->nChannels, c, k, ahead;
++    float release = 1.0f / (ds_limit_release * device->pwfx->nSamplesPerSec);
++    float ceiling = ds_limit_ceiling, env, gain, scale = ds_mix_gain;
+     DWORD i;
+ 
++    DSOUND_DumpMix(device, buf, frames);
+     if (channels > LIMIT_CHANNELS)
+     {
+         for (i = 0; i < frames * channels; i++)
+@@ -887,14 +912,17 @@
+     if (device->limiter_channels != channels)
+     {
+         device->limiter_channels = channels;
++        device->limiter_ahead = ds_limit_ahead < 1 ? 1 : ds_limit_ahead > LIMIT_AHEAD_MAX ? LIMIT_AHEAD_MAX :
++                                ds_limit_ahead;
+         device->limiter_pos = device->limiter_head = device->limiter_count = 0;
+         device->limiter_frame = 0;
+         device->limiter_env = 1.0f;
+         memset(device->limiter_delay, 0, sizeof(device->limiter_delay));
+-        for (k = 0; k < LIMIT_AHEAD; k++)
++        for (k = 0; k < device->limiter_ahead; k++)
+             device->limiter_min[k] = 1.0f;
+-        device->limiter_sum = LIMIT_AHEAD;
++        device->limiter_sum = device->limiter_ahead;
+     }
++    ahead = device->limiter_ahead;
+     env = device->limiter_env;
+ 
+     for (i = 0; i < frames; i++, buf += channels)
+@@ -911,15 +939,15 @@
+             v = buf[c] < 0 ? -buf[c] : buf[c];
+             if (v > peak) peak = v;
+         }
+-        need = peak > LIMIT_CEILING ? LIMIT_CEILING / peak : 1.0f;
++        need = peak > ceiling ? ceiling / peak : 1.0f;
+         env += (1.0f - env) * release;
+         if (env > 0.9999f) env = 1.0f;
+         if (need < env) env = need;
+ 
+         /* the deque: increasing values, the oldest first; at most
+-         * LIMIT_DQ frames from frame - LIMIT_AHEAD on */
++         * ahead + 1 frames from frame - ahead on */
+         if (device->limiter_count &&
+-            frame - device->limiter_dq_frame[device->limiter_head] >= LIMIT_AHEAD + 1)
++            frame - device->limiter_dq_frame[device->limiter_head] >= ahead + 1)
+         {
+             device->limiter_head = (device->limiter_head + 1) % LIMIT_DQ;
+             device->limiter_count--;
+@@ -938,7 +966,7 @@
+ 
+         device->limiter_sum += least - device->limiter_min[device->limiter_pos];
+         device->limiter_min[device->limiter_pos] = least;
+-        gain = device->limiter_sum / LIMIT_AHEAD;
++        gain = device->limiter_sum / ahead;
+         if (gain > 1.0f) gain = 1.0f;
+ 
+         for (c = 0; c < channels; c++)
+@@ -948,12 +976,12 @@
+             buf[c] = held[c] * gain;
+             held[c] = v;
+         }
+-        if (++device->limiter_pos == LIMIT_AHEAD)
++        if (++device->limiter_pos == ahead)
+         {
+             /* the sum afresh, against the floats' drift */
+             device->limiter_pos = 0;
+             device->limiter_sum = 0.0f;
+-            for (k = 0; k < LIMIT_AHEAD; k++)
++            for (k = 0; k < ahead; k++)
+                 device->limiter_sum += device->limiter_min[k];
+         }
+     }
