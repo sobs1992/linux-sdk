@@ -62,10 +62,12 @@ shaders, Theora videos, OpenAL), the Russian edition of 1C-SoftClub
   Ogre's log) in My Documents\Book of Unwritten Tales in the Wine prefix:
   nothing written into the game's directory (`/games` stays read-only).
 - Controls: the left stick is the cursor, the right stick and the D-pad a
-  slower one (for a small hotspot), A the click, Y the right click, X or R1
-  held marks the scene's hotspots (Space), F1 Esc (the menu). B does
-  nothing (2026-11-22: as Esc next to A and Y it threw the player out of
-  the scene into the menu by a slip of the thumb). Videos and
+  slower one (for a small hotspot), A the click, Y and B the right click,
+  X, R1 or L1 held marks the scene's hotspots (Space), F1 Esc (the menu).
+  B is not Esc (2026-11-22: as Esc next to A and Y it threw the player out
+  of the scene into the menu by a slip of the thumb); since 2026-11-29 it
+  is the right click as Y and L1 marks the hotspots as R1 (the user's
+  choice). Videos and
   dialogue lines are skipped by a click (Esc does not skip the prologue).
   The inventory opens with the cursor at the screen's bottom edge (the left
   stick pushed down all the way); the right click does not open it in this
