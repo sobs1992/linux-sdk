@@ -24,7 +24,15 @@ its option "Use gamepad" on (Options > Controls), and that is off by
 default: settings.bin (AppData\Local\inXile entertainment\The Bard's Tale),
 byte 0xa4. wine.ini's `profile` puts a settings.bin with it on there on the
 first start (the game's defaults otherwise). The game shows PlayStation
-pictures for the buttons: its triangle is A (choose), the circle B (back).
+pictures for the buttons, laid out where an Xbox pad has its buttons: the
+pad's A (its triangle: choose, attack) at the bottom of its ring of items
+(a trigger or bumper held), B (its circle: back) right, X (its cross)
+left, Y (its square) top. The GO Ultra's buttons are placed otherwise (A
+right, B bottom, X top, Y left), so since 2026-11-29 they are given by
+their place (the user's choice): the bottom button B is the pad's A, the
+right one A the pad's B, the left one Y the pad's X, the top one X the
+pad's Y; the bumpers and triggers as they are (L1 the pad's LB...).
+Checked on OGU2: the rings of L1, L2, R2 held (lab/wip/game-fixes-2026-11-29/bt-hold-grid.png).
 
 The game saves its settings when it quits by its own menu (Exit game), not
 when bare_app ends it.
