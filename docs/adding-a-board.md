@@ -42,7 +42,9 @@
    (таблицы драйверов, раскладка кнопок, пути), строка в `platforms[]`
    (`hal/platform.c`), символ `PLATFORM_<BOARD>` в `Kconfig`, `add_if()` и список
    платформ в `CMakeLists.txt`, `configs/<board>_defconfig` приложения; подробно —
-   таблица «Как расширять» в `apps/bare_app/docs/ARCHITECTURE.md`. В конфиге прошивки:
+   таблица «Как расширять» в `apps/bare_app/docs/ARCHITECTURE.md`; схема приставки на экране
+   «Управление» — описание `apps/bare_app/src/gui/devices/<board>.ini` и поле `.look`
+   платформы (раздел «Схема приставки в «Управлении»» там же). В конфиге прошивки:
    `APPS := bare-app`, `APPS_CONFIG := bare-app.DEFCONFIG=<board>_defconfig`.
 9. **Документация:** строка в таблице «Платы» `README.md`, свой `docs/boards/<board>.md`
    (загрузочная цепочка, консоль, особенности), при необходимости глава в
