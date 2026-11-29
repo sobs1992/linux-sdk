@@ -13,7 +13,8 @@ system-update).
 Steps:
   1. build   the package of the current commit: bare_app and the SDK's own
              packages rebuilt (rootfs-make BR=<pkg>-rebuild), rootfs, update
-             (make FW=FW update); a tree with changes is refused without --dirty
+             (make FW=FW update); a tree with changes is refused without --dirty,
+             a history not whole (a shallow clone: no build number) always
   then for every unit at the same time (one unit's failure stops only it):
   2. check   reachable; no game running, not a USB disk, no install going on
              (system-update, game-install), room on /data; the md5 of the
@@ -25,12 +26,14 @@ Steps:
              more is done (exit status 3, what to check printed)
   6. commit  the new system runs from the other slot and S99ab committed it
              (ab_slot = running, ab_try none)
-  7. verify  /etc/sdk-release and key files equal to the package's, the
-             unit's own files the same as before
+  7. verify  /etc/sdk-release (with its build number, BUILD) and key files
+             equal to the package's, the unit's own files the same as before
   8. clean   the packages this tool copied there before are removed (the list
              /data/updates/.unit-update); the installed one stays, others too
 
-The time of every step is printed, and one line per unit at the end. Exit
+A version is said with its build number first ("build 478, 2026-11-30
+abc1234"; packages and systems made before build numbers: without it). The
+time of every step is printed, and one line per unit at the end. Exit
 status: 0 all done, 1 a unit failed, 2 the build or the arguments, 3 a unit
 did not come back.
 
@@ -109,7 +112,24 @@ def package_info(path):
     if release is None:
         raise Fail("%s: no /etc/sdk-release in it" % path, EXIT_BUILD)
     return {"ini": ini, "sums": sums, "release": release, "md5": md5_file(path),
-            "name": os.path.basename(path), "path": path, "size": os.path.getsize(path)}
+            "name": os.path.basename(path), "path": path, "size": os.path.getsize(path),
+            "label": label(ini.get("BUILD"), ini["VERSION"])}
+
+
+def build_number(build):
+    """the number of BUILD= ("478", "478-dirty"), None none"""
+    m = re.match(r"^(\d{1,9})(-dirty)?$", build or "")
+    return int(m.group(1)) if m else None
+
+
+def label(build, version):
+    """a version with its build number first, as it was without one"""
+    return "build %s, %s" % (build, version) if build_number(build) is not None else version
+
+
+def release_label(rel):
+    """a /etc/sdk-release's version: build N, <built> <SDK commit>"""
+    return label(rel.get("BUILD"), " ".join(x for x in (rel.get("BUILT"), rel.get("SDK")) if x))
 
 
 def md5_file(path):
@@ -144,7 +164,21 @@ def local_packages(fw):
     return names
 
 
+def history_whole(repo):
+    """None: the history is whole (the build number, git rev-list --count,
+    is right); else why not"""
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--is-shallow-repository"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return "not a git tree (%s)" % r.stderr.strip()
+    if r.stdout.strip() != "false":
+        return "a shallow clone: its commits are not all there, the build number would be wrong"
+    return None
+
+
 def build(fw, dirty_ok, log):
+    why = history_whole(SDK)
+    if why:
+        raise Fail("%s: %s; get the whole history first: git -C %s fetch --unshallow" % (SDK, why, SDK), EXIT_BUILD)
     for repo in (SDK, os.path.join(SDK, "apps", "bare_app")):
         d = tree_dirty(repo)
         if d and not dirty_ok:
@@ -348,8 +382,11 @@ class Unit:
             raise Fail("refused: " + why)
         before_id, old_slot = p["boot_id"], p["ab.running"]
         new_slot = "b" if old_slot == "a" else "a"
-        self.say("runs slot %s, %s %s; installs %s" % (old_slot, p.get("rel_BUILT"), p.get("rel_SDK"),
-                                                     pkg["ini"]["VERSION"]))
+        now = {k[4:]: v for k, v in p.items() if k.startswith("rel_")}
+        older = build_number(pkg["ini"].get("BUILD")) is not None and build_number(now.get("BUILD")) is not None \
+            and build_number(pkg["ini"]["BUILD"]) < build_number(now["BUILD"])
+        self.say("runs slot %s, %s; installs %s%s" % (old_slot, release_label(now), pkg["label"],
+                                                    " (older than the one running: going back)" if older else ""))
         rc, o = self.sh(KEEP_SUMS)
         if rc != 0:
             raise Fail("cannot read the unit's own files (/etc/system-keep): " + o.strip()[-300:])
@@ -436,7 +473,7 @@ class Unit:
         bad = []
         rc, o = self.sh("cat /etc/sdk-release")
         rel = kv(o)
-        for k in ("FIRMWARE", "BUILT", "SDK", "BARE_APP"):
+        for k in ("FIRMWARE", "BUILT", "SDK", "BARE_APP", "BUILD"):
             if rel.get(k) != pkg["release"].get(k):
                 bad.append("sdk-release %s=%s, the package %s" % (k, rel.get(k), pkg["release"].get(k)))
         names = sorted(pkg["sums"])
@@ -464,7 +501,7 @@ class Unit:
             self.say("removed its older packages: " + " ".join(remove))
         self.sh("printf '%%s\\n' %s > %s" % (" ".join(shlex.quote(n) for n in record), RECORD))
         self.step("clean", t)
-        return "%s %s, slot %s" % (rel.get("BUILT"), rel.get("SDK"), new_slot)
+        return "%s, slot %s" % (release_label(rel), new_slot)
 
 
 def run_units(units, pkg, out):
@@ -516,7 +553,7 @@ def main(argv=None):
     if pkg["ini"]["FIRMWARE"] != a.fw:
         out("unit-update: %s is for %s, not %s" % (upd, pkg["ini"]["FIRMWARE"], a.fw))
         return EXIT_BUILD
-    out("package %s (%d MiB, %s)" % (pkg["name"], pkg["size"] >> 20, pkg["ini"]["VERSION"]))
+    out("package %s (%d MiB, %s)" % (pkg["name"], pkg["size"] >> 20, pkg["label"]))
     units = [Unit(h, out) for h in a.hosts]
     res = run_units(units, pkg, out)
     out("---- %.0f s" % (time.monotonic() - t0))

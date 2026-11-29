@@ -17,6 +17,10 @@
 #   ab-state forget-failed    ab_failed=none (the player was told)
 #   ab-state version SLOT     the version of SLOT's system ("<built> <SDK
 #                             commit>" of its /etc/sdk-release), "" none
+#   ab-state release SLOT     SLOT's /etc/sdk-release as it is (FIRMWARE,
+#                             BUILT, SDK, BARE_APP, BUILD: the build number,
+#                             none in a system older than build numbers),
+#                             "SDK=unknown" a system without one, "" none
 STATE_SECTOR=32512	# 0x7f00 in boot.cmd: between the FIP and p1
 TRIES=3
 
@@ -97,8 +101,8 @@ forget-failed)
 	ab_failed=none
 	save
 	;;
-version)
-	case $2 in a) n=2 ;; b) n=4 ;; *) die "version a or b" ;; esac
+version|release)
+	case $2 in a) n=2 ;; b) n=4 ;; *) die "$1 a or b" ;; esac
 	if [ "$2" = "$(running)" ]; then
 		f=/etc/sdk-release
 	else
@@ -109,10 +113,14 @@ version)
 		[ -f "$dir/boot/extlinux/extlinux.conf" ] || exit 0	# no system there
 		f=$dir/etc/sdk-release
 	fi
+	if [ "$1" = release ]; then
+		[ -f "$f" ] && cat "$f" || echo SDK=unknown
+		exit 0
+	fi
 	[ -f "$f" ] || { echo unknown; exit 0; }
 	echo "$(sed -n 's/^BUILT=//p' "$f") $(sed -n 's/^SDK=//p' "$f")"
 	;;
 *)
-	die "usage: ab-state [running | other | try a|b | commit | forget-failed | version a|b]"
+	die "usage: ab-state [running | other | try a|b | commit | forget-failed | version a|b | release a|b]"
 	;;
 esac

@@ -18,12 +18,15 @@ spec = importlib.util.spec_from_file_location("unit_update", os.path.join(HERE, 
 uu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uu)
 
-REL_NEW = "FIRMWARE=ogu\nBUILT=2026-11-29\nSDK=abc1234\nBARE_APP=def5678\n"
-REL_OLD = "FIRMWARE=ogu\nBUILT=2026-11-28\nSDK=0000000\nBARE_APP=1111111\n"
+REL_NEW = "FIRMWARE=ogu\nBUILT=2026-11-29\nSDK=abc1234\nBARE_APP=def5678\nBUILD=478\n"
+REL_OLD = "FIRMWARE=ogu\nBUILT=2026-11-28\nSDK=0000000\nBARE_APP=1111111\n"	# before build numbers
+REL_NO_BUILD = REL_NEW.replace("BUILD=478\n", "")
 BIN_NEW = b"bare_app new\n"
 
 
 def make_package(d, rel=REL_NEW, fw="ogu"):
+    """a package as mkimage.sh makes it: BUILD= of update.ini that of rel's
+    (none: made before build numbers)"""
     sysbuf = io.BytesIO()
     import lzma
     raw = io.BytesIO()
@@ -35,9 +38,10 @@ def make_package(d, rel=REL_NEW, fw="ogu"):
             t.addfile(ti, io.BytesIO(data))
     sysbuf.write(lzma.compress(raw.getvalue()))
     sys_xz = sysbuf.getvalue()
-    ini = ("FIRMWARE=%s\nVERSION=2026-11-29 abc1234\nSYSTEM=system.tar.xz\nSHA256=%s\nSIZE_MB=1\n"
-           % (fw, hashlib.sha256(sys_xz).hexdigest())).encode()
-    path = os.path.join(d, "%s-2026-11-29-abc1234.upd" % fw)
+    build = uu.kv(rel).get("BUILD")
+    ini = ("FIRMWARE=%s\nVERSION=2026-11-29 abc1234\nSYSTEM=system.tar.xz\nSHA256=%s\nSIZE_MB=1\n%s"
+           % (fw, hashlib.sha256(sys_xz).hexdigest(), "BUILD=%s\n" % build if build else "")).encode()
+    path = os.path.join(d, "%s-%s2026-11-29-abc1234.upd" % (fw, build + "-" if build else ""))
     with tarfile.open(path, "w") as t:
         for name, data in (("update.ini", ini), ("system.tar.xz", sys_xz)):
             ti = tarfile.TarInfo(name)
@@ -74,6 +78,7 @@ class FakeUnit(uu.Unit):
         self.lag = 0		# s the old system still answers after the reboot command
         self.glitch = False	# its first answer after that command lost (ssh)
         self.cmds = []
+        self.rel_after = REL_NEW	# the new slot's /etc/sdk-release
         self.__dict__.update(kw)
 
     def now(self):
@@ -99,7 +104,7 @@ class FakeUnit(uu.Unit):
                 return
             self.boot = "22222222-2222-2222-2222-222222222222"
             self.slot = self.ab_try
-            self.rel = REL_NEW
+            self.rel = self.rel_after
             self.ab_try_started = True
             self.commit_at = self.clock + 30
 
@@ -123,7 +128,7 @@ class FakeUnit(uu.Unit):
             return 0, o + self.extra
         if cmd.startswith(": keep"):
             k = dict(self.keep)
-            if self.keep_changes and self.rel == REL_NEW:
+            if self.keep_changes and self.rel == self.rel_after:
                 k["/etc/bare_app.conf"] = "b" * 32
             return 0, "".join("%s  %s\n" % (v, f) for f, v in sorted(k.items()))
         if cmd.startswith("cat /proc/sys/kernel/random/boot_id"):
@@ -197,9 +202,9 @@ class T(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="unit-update-", dir=os.path.expanduser("~/.cache"))
         cls.pkg = uu.package_info(make_package(cls.tmp))
 
-    def run1(self, **kw):
+    def run1(self, pkg=None, **kw):
         u = FakeUnit(**kw)
-        res = uu.run_units([u], self.pkg, lambda m: None)
+        res = uu.run_units([u], pkg or self.pkg, lambda m: None)
         return u, res[u.name]
 
     def test_package_info(self):
@@ -215,8 +220,36 @@ class T(unittest.TestCase):
         self.assertIn("slot b", line)
         self.assertEqual([n for n, _ in u.times], ["check", "copy", "install", "reboot", "commit", "verify", "clean"])
         # the old own package gone, another's stays, the installed one stays
-        self.assertEqual(sorted(u.updates), ["ogu-2026-11-29-abc1234.upd", "other.upd"])
-        self.assertEqual(u.record, ["ogu-2026-11-29-abc1234.upd"])
+        self.assertEqual(sorted(u.updates), ["ogu-478-2026-11-29-abc1234.upd", "other.upd"])
+        self.assertEqual(u.record, ["ogu-478-2026-11-29-abc1234.upd"])
+        # the build number in the unit's line and in what it said
+        self.assertTrue(line.startswith("OK build 478, 2026-11-29 abc1234, slot b"), line)
+        self.assertTrue(any("runs slot a, 2026-11-28 0000000; installs build 478, 2026-11-29 abc1234" in m
+                            for m in u.log), u.log)
+
+    def test_build_verified(self):
+        # the new system's BUILD not the package's: verify says it
+        u, (code, line) = self.run1(rel_after=REL_NEW.replace("BUILD=478", "BUILD=477"))
+        self.assertEqual(code, uu.EXIT_FAIL, line)
+        self.assertIn("sdk-release BUILD=477, the package 478", line)
+        u, (code, line) = self.run1(rel_after=REL_NO_BUILD)
+        self.assertIn("sdk-release BUILD=None, the package 478", line)
+
+    def test_package_without_build(self):
+        # a package made before build numbers (ec7dc7d's): installed, said as before
+        pkg = uu.package_info(make_package(tempfile.mkdtemp(dir=self.tmp), rel=REL_NO_BUILD))
+        self.assertEqual((pkg["name"], pkg["label"]), ("ogu-2026-11-29-abc1234.upd", "2026-11-29 abc1234"))
+        u, (code, line) = self.run1(pkg=pkg, rel_after=REL_NO_BUILD)
+        self.assertEqual(code, 0, line)
+        self.assertTrue(line.startswith("OK 2026-11-29 abc1234, slot b"), line)
+
+    def test_older_said(self):
+        u, (code, line) = self.run1(rel=REL_OLD + "BUILD=480\n")
+        self.assertEqual(code, 0, line)
+        self.assertTrue(any("installs build 478, 2026-11-29 abc1234 (older than the one running" in m
+                            for m in u.log), u.log)
+        self.assertEqual(uu.build_number("478-dirty"), 478)
+        self.assertEqual([uu.build_number(x) for x in ("", None, "12x", "-1", "478-clean")], [None] * 5)
         self.assertTrue(any(c.startswith("system-update /data/updates/") for c in u.cmds))
 
     def refused(self, why, **kw):
@@ -318,8 +351,8 @@ class T(unittest.TestCase):
         code, line = uu.run_units([u], self.pkg, lambda m: None)[u.name]
         self.assertEqual(code, uu.EXIT_FAIL)
         self.assertIn("damaged", line)
-        self.assertNotIn("ogu-2026-11-29-abc1234.upd.part", u.updates)
-        self.assertNotIn("ogu-2026-11-29-abc1234.upd", u.updates)
+        self.assertNotIn("ogu-478-2026-11-29-abc1234.upd.part", u.updates)
+        self.assertNotIn("ogu-478-2026-11-29-abc1234.upd", u.updates)
 
     def test_two_units_one_refused(self):
         a, b = FakeUnit("u1", extra="usb_disk=1\n"), FakeUnit("u2")
@@ -364,6 +397,82 @@ class T(unittest.TestCase):
             self.assertIn("--dirty", str(e.exception))
         finally:
             uu.SDK = old
+
+    def git_repo(self, commits=2):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        g = lambda *a: subprocess.run(["git", "-C", d] + list(a), capture_output=True, check=True)
+        g("init", "-q", "-b", "master")
+        for i in range(commits):
+            with open(os.path.join(d, "f"), "w") as f:
+                f.write(str(i))
+            g("add", "f")
+            g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", str(i))
+        return d, g
+
+    def test_shallow_refused(self):
+        """a shallow clone: no package (its build number would be wrong), said
+        before anything is built, with what to do"""
+        d, _ = self.git_repo(3)
+        c = os.path.join(self.tmp, "shallow")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + d, c], capture_output=True, check=True)
+        self.assertIsNone(uu.history_whole(d))
+        self.assertIn("shallow", uu.history_whole(c))
+        old = uu.SDK
+        uu.SDK = c
+        try:
+            with self.assertRaises(uu.Fail) as e:
+                uu.build("ogu", True, lambda m: self.fail("built"))
+            self.assertEqual(e.exception.code, uu.EXIT_BUILD)
+            self.assertIn("fetch --unshallow", str(e.exception))
+        finally:
+            uu.SDK = old
+
+    def test_post_build_number(self):
+        """board/common/buildroot/post-build.sh's /etc/sdk-release: BUILD= the
+        count of the SDK's commits, -dirty with changes; none (and said) in a
+        shallow clone or out of git; the other lines as before. A copy of the
+        script in a repository of its own (its SDK is where it lies)"""
+        src = os.path.join(os.path.dirname(HERE), "board", "common", "buildroot", "post-build.sh")
+
+        def sdk_with_script(d, g):
+            p = os.path.join(d, "board", "common", "buildroot")
+            os.makedirs(p)
+            with open(src) as f, open(os.path.join(p, "post-build.sh"), "w") as o:
+                o.write(f.read())
+            if g:
+                g("add", "board")
+                g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "script")
+            return os.path.join(p, "post-build.sh")
+
+        def run(script):
+            t = tempfile.mkdtemp(dir=self.tmp)
+            os.makedirs(os.path.join(t, "etc"))
+            env = dict(os.environ, BASE_DIR="/x/output/ogu/buildroot", GIT_CEILING_DIRECTORIES=self.tmp)
+            r = subprocess.run(["sh", script, t], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(t, "etc", "sdk-release")) as f:
+                return uu.kv(f.read()), r.stderr
+
+        d, g = self.git_repo(4)
+        script = sdk_with_script(d, g)	# 5 commits
+        rel, err = run(script)
+        self.assertEqual(rel.get("BUILD"), "5")
+        self.assertEqual((rel["FIRMWARE"], rel["BARE_APP"]), ("ogu", "unknown"))
+        self.assertNotIn("-dirty", rel["SDK"])
+        with open(os.path.join(d, "f"), "w") as f:
+            f.write("changed")
+        rel, err = run(script)
+        self.assertEqual(rel.get("BUILD"), "5-dirty")
+        self.assertTrue(rel["SDK"].endswith("-dirty"))
+        c = os.path.join(self.tmp, "shallow-sdk")
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + d, c], capture_output=True, check=True)
+        rel, err = run(os.path.join(c, "board", "common", "buildroot", "post-build.sh"))
+        self.assertNotIn("BUILD", rel)
+        self.assertIn("git fetch --unshallow", err)
+        n = tempfile.mkdtemp(dir=self.tmp)
+        rel, err = run(sdk_with_script(n, None))
+        self.assertNotIn("BUILD", rel)
+        self.assertEqual(rel["SDK"], "unknown")
 
     def test_clean_plan(self):
         rm, rec = uu.clean_plan(["a.upd", "b.upd", "../x.upd", "gone.upd"], ["a.upd", "b.upd", "c.upd"], "b.upd")

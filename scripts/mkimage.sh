@@ -23,7 +23,7 @@
 # extlinux.conf, which U-Boot would boot first); /boot is the slot's
 # directory, BOOT is mounted on /mnt/boot only by hand (fstab noauto).
 # UPDATE_DIR: a system update of the same files there too,
-# <firmware>-<built>-<SDK commit>.upd (/usr/sbin/system-update); OUT_IMG
+# <firmware>-<build>-<built>-<SDK commit>.upd (/usr/sbin/system-update); OUT_IMG
 # "-": only that.
 #
 # DTB_LAYOUT picks where the dtbs land in BOOT, matching how U-Boot builds
@@ -63,6 +63,13 @@ need fakeroot fakeroot
 for f in "$KERNEL" "$ROOTFS_TAR" ${MBR_CODE:+"$MBR_CODE"} ${BOOT_SCRIPT:+"$BOOT_SCRIPT"}; do
 	[ -e "$f" ] || die "missing $f: build the component first"
 done
+# a system update needs the build number of its /etc/sdk-release
+# (board/common/buildroot/post-build.sh): said before the long part
+build_ok() { echo "$1" | grep -Eqx '[0-9]+(-dirty)?'; }
+NO_BUILD="the rootfs's /etc/sdk-release has no build number (BUILD=): the SDK's git history is not whole (a shallow clone: git fetch --unshallow) or not a git tree, or the rootfs was built before build numbers; then build the rootfs again (make FW=<firmware> rootfs)"
+if [ -n "$UPDATE_DIR" ]; then
+	build_ok "$(tar -xOf "$ROOTFS_TAR" ./etc/sdk-release 2>/dev/null | sed -n 's/^BUILD=//p')" || die "$NO_BUILD"
+fi
 if [ -n "$AB_SLOT_MB" ]; then
 	[ -n "$DATA_START_MB" ] && [ -n "$BOOT_SCRIPT" ] || die "AB_SLOT_MB needs DATA_START_MB and BOOT_SCRIPT"
 	[ -z "$DATA_SIZE_MB" ] || die "AB_SLOT_MB: slot b takes the end of the disk, no DATA_SIZE_MB"
@@ -191,14 +198,22 @@ if [ -n "$UPDATE_DIR" ]; then
 	rel=$ROOT_DIR/etc/sdk-release
 	[ -f "$rel" ] || die "the rootfs has no /etc/sdk-release (board/common/buildroot/post-build.sh)"
 	fw=$(sed -n 's/^FIRMWARE=//p' "$rel") built=$(sed -n 's/^BUILT=//p' "$rel") sdk=$(sed -n 's/^SDK=//p' "$rel")
+	# the build number (post-build.sh: the count of the SDK's commits,
+	# "-dirty" with changes not committed): first in the name, so that
+	# the files of a folder read by it
+	build=$(sed -n 's/^BUILD=//p' "$rel")
+	build_ok "$build" || die "$NO_BUILD"
 	mkdir -p "$UPDATE_DIR"
-	upd=$UPDATE_DIR/$fw-$built-$sdk.upd
+	upd=$UPDATE_DIR/$fw-${build%-dirty}-$built-$sdk.upd
+	# FIRMWARE, VERSION, SYSTEM, SHA256, SIZE_MB as before build numbers
+	# (older systems read those only), BUILD after them
 	cat > "$WORK_DIR/update.ini" <<EOT
 FIRMWARE=$fw
 VERSION=$built $sdk
 SYSTEM=system.tar.xz
 SHA256=$(sha256sum "$SYSTEM" | cut -d' ' -f1)
 SIZE_MB=$(du -sm "$ROOT_DIR" | cut -f1)
+BUILD=$build
 EOT
 	tar -C "$WORK_DIR" -cf "$upd" update.ini system.tar.xz
 	echo "Update: $upd ($(( $(stat -c %s "$upd") / 1048576 )) MiB)"

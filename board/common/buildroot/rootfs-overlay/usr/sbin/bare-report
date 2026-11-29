@@ -54,6 +54,10 @@ fi
 	echo "model:    $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
 	unit=$(/usr/sbin/unit label 2>/dev/null)
 	echo "unit:     ${unit:-(not listed in /etc/units)}"
+	# the build number first (BUILD=, none in systems older than it)
+	rel() { sed -n "s/^$1=//p" /etc/sdk-release 2>/dev/null; }
+	b=$(rel BUILD)
+	echo "system:   ${b:+build $b, }$(rel BUILT) $(rel SDK), bare_app $(rel BARE_APP)"
 	echo "kernel:   $(uname -a)"
 	echo "up:       $(uptime)"
 	echo "It has no Wi-Fi passwords, Bluetooth or SSH keys in it."

@@ -460,8 +460,11 @@ all: uboot linux rootfs $(BOOTFW_DEPS)
 	$(MAKE) FW=$(FW) image
 
 # A system update for boards with A/B slots (IMAGE_AB_SLOT_MB): the files of
-# a slot as the image's, images/updates/<fw>-<built>-<SDK commit>.upd, for
-# /usr/sbin/system-update on the board (bare_app: Settings > System)
+# a slot as the image's, images/updates/<fw>-<build>-<built>-<SDK commit>.upd
+# (<build>: the build number, the count of the SDK's commits), for
+# /usr/sbin/system-update on the board (bare_app: Settings > System); the
+# rootfs is taken as "make rootfs" left it (docs/boards/ogu.md, "Сборка и
+# установка обновления")
 update: check-fw
 	@test -n "$(IMAGE_AB_SLOT_MB)" || { echo "$(FW) has no A/B slots (IMAGE_AB_SLOT_MB)"; exit 1; }
 	$(call mkimage,-,$(or $(IMAGE_EMMC_DISK_ID),$(IMAGE_DISK_ID)),update-boot-area,$(IMAGES_DIR)/updates)
