@@ -104,7 +104,7 @@ tools/ppm2png.py /tmp/s.ppm /tmp/s.png
 
 `/usr/sbin/bare-report [ИГРА]` (`board/common/buildroot/rootfs-overlay/usr/sbin/`)
 собирает один текстовый файл для сообщения об ошибке: `/etc/sdk-release` (прошивка, день
-сборки, коммиты SDK и bare_app — его пишет `post-build.sh`), ядро, память, диски,
+сборки, коммиты SDK и bare_app, номер сборки — его пишет `post-build.sh`), ядро, память, диски,
 батарея, температуры, процессы, USB, `/etc/bare_app.conf`, конец `bare_app.log` и
 `dmesg`, а для игры (имя каталога из `/data/logs`) — её `wine.ini`/`game.ini`, список
 файлов и три журнала запуска; без имени — журналы игры, запущенной последней. Файл
@@ -121,7 +121,7 @@ Wi-Fi и ключи в отчёт не попадают. bare_app зовёт е�
 | игры нет в меню | ini не там, нет `exe`; журнал: `native: …: no exe` |
 | «Не найдено: путь» | `needs`/`missing()` |
 | стартует и закрывается | экран ошибки (правило из `errors.ini`); `/data/logs/<игра>/1.log` — stdout/stderr игры и Wine, код выхода, сообщения ядра |
-| что стоит на плате | `/etc/sdk-release`; всё сразу — `bare-report` |
+| что стоит на плате | `/etc/sdk-release` (`BUILD` — номер сборки, см. `docs/boards/ogu.md`, «Сборка и установка обновления»); всё сразу — `bare-report` |
 | чёрный экран, «Загрузка…» | другой видеодрайвер; `SDL_LOGGING = video=debug` |
 | рывки | монитор F5 (удерживать): график времени кадра, CPU по кластерам, диск; `BARE_APP_FRAME_STATS=1` в лог |
 | Wine | `WINEBARE_FPS=1` — fps и стопы; `WINEDEBUG` как обычно |

@@ -45,6 +45,7 @@ make linux            # ядро, dtbs, модули -> output/<fw>/linux-instal
 make rootfs           # Buildroot        -> images/rootfs.tar
 make image            # только склейка .img из уже собранного
 make flash-boot DEV=/dev/sdX    # перезаписать загрузчик и раздел BOOT, rootfs не трогать
+make FW=ogu update    # пакет обновления системы GO Ultra (как собрать и поставить: docs/boards/ogu.md)
 make FW=bbb linux     # собрать для другой прошивки, не меняя выбранную
 make help             # все цели
 ```
@@ -133,7 +134,7 @@ output/<fw>/                   результаты сборки прошивк�
 | [docs/adding-a-game.md](docs/adding-a-game.md) | как добавить игру или программу: три пути и где что лежит |
 | [docs/patches.md](docs/patches.md) | где лежат патчи ядра, U-Boot и пакетов, как их менять и что пересобирается |
 | [docs/boards/oga.md](docs/boards/oga.md) | ODROID-GO Advance: загрузка, быстрая загрузка, кодер H.264, UART, bare_app, Doom, Герои III |
-| [docs/boards/ogu.md](docs/boards/ogu.md) | ODROID-GO Ultra: FIP, eMMC, карта игр exFAT, быстрая загрузка, гибернация, часы, USB-сеть, Half-Life, RTCW, UT2004 (Box64) |
+| [docs/boards/ogu.md](docs/boards/ogu.md) | ODROID-GO Ultra: FIP, eMMC, карта игр exFAT, **сборка и установка обновления системы** (номер сборки, `scripts/unit-update.py`, откат), слоты A/B, быстрая загрузка, гибернация, часы, USB-сеть, Half-Life, RTCW, UT2004 (Box64) |
 | [docs/boards/bbb-rpi.md](docs/boards/bbb-rpi.md) | BeagleBone Black, Raspberry Pi 1 и 4 |
 | [docs/architecture-review-2026-11-16.md](docs/architecture-review-2026-11-16.md) | обзор архитектуры и журнал переделок ноября 2026 |
 | [docs/wiki/Home.md](docs/wiki/Home.md) | вики: устройство проекта со схемами и снимками экрана, как добавить игру, нюансы, инструменты; HTML — `docs/wiki/build-html.py` → `docs/wiki/html/` |
