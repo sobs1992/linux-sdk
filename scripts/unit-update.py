@@ -315,9 +315,11 @@ class Unit:
         return r.returncode, r.stdout + r.stderr
 
     def copy(self, local, remote):
-        r = subprocess.run(["scp", "-q"] + self.SSH[1:] + [local, "root@%s:%s" % (self.host, remote)],
-                           capture_output=True, text=True)
-        return r.returncode == 0, r.stderr.strip()
+        # through ssh's stdin: the unit's dropbear has no sftp-server for scp
+        with open(local, "rb") as f:
+            r = subprocess.run(self.SSH + ["root@" + self.host, "cat > %s" % shlex.quote(remote)],
+                               stdin=f, capture_output=True, timeout=900)
+        return r.returncode == 0, r.stderr.decode(errors="replace").strip()
 
     def now(self):
         return time.monotonic()
