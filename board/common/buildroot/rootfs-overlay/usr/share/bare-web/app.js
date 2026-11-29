@@ -314,7 +314,9 @@ async function statusPage() {
       soundCard(s.audio),
       card("Карта игр", cardText, cardUsed, cardSub),
       card("Память приставки (/data)", dataText, dataUsed, dataSub),
-      card("Система", rel.BUILT || "?", undefined, ["SDK " + (rel.SDK || "?"), rel.BARE_APP ? "bare_app " + rel.BARE_APP : null]),
+      // the build number first (BUILD=; a system older than build numbers: its day)
+      card("Система", rel.BUILD ? "сборка " + rel.BUILD : (rel.BUILT || "?"), undefined,
+        [rel.BUILD ? rel.BUILT : null, "SDK " + (rel.SDK || "?"), rel.BARE_APP ? "bare_app " + rel.BARE_APP : null]),
       // the two copies of the system (the guide's «Обновление системы»: the one that runs and the spare one)
       card("Работает копия системы", ab.running ? ab.running.toUpperCase() : "—", undefined,
         ab.running ? "вторая — запасная" : null),
@@ -2323,17 +2325,22 @@ pages.reports = reportsPage;
 
 // ---- update -----------------------------------------------------------------
 
+// a version with its build number first ("сборка 478, 2026-11-30 ffeeddc"), as it
+// was without one (systems and files made before build numbers)
+const versionLabel = (build, version) => build ? "сборка " + build + (version ? ", " + version : "") : (version || "");
+
 async function updateState() {
   const box = $("#update-state");
   try {
     const s = await api("GET", "/api/update/state");
     const run = s.ab.running;
     const other = run === "a" ? "b" : "a";
-    const v = s.versions || {};
-    box.replaceChildren(card("Установлена (работает)", run ? (v[run] || "?") : "не из копии A или B"),
-      card("Запасная", v[other] === null && s.busy ? "идёт обновление…" : (v[other] || "нет")));
+    const v = s.versions || {}, b = s.builds || {};
+    const label = x => v[x] ? versionLabel(b[x], v[x]) : null;
+    box.replaceChildren(card("Установлена (работает)", run ? (label(run) || "?") : "не из копии A или B"),
+      card("Запасная", v[other] === null && s.busy ? "идёт обновление…" : (label(other) || "нет")));
     if (s.ab.ab_try && s.ab.ab_try !== "none" && s.ab.ab_try !== run)
-      box.append(card("После перезагрузки", "запустится " + (v[s.ab.ab_try] || "запасная система")));
+      box.append(card("После перезагрузки", "запустится " + (label(s.ab.ab_try) || "запасная система")));
     $("#update-switch").disabled = !v[other];
   } catch (e) { say(e); }
 }
@@ -2347,7 +2354,9 @@ async function updateFiles() {
       list.replaceChildren(h("p", { class: "small" }, "Нет. Перетащите файл обновления (.upd) выше."));
       return;
     }
+    // the server's order: by build number, newest first, those without one last
     list.replaceChildren(...r.files.map(f => {
+      const title = f.version || f.build ? versionLabel(f.build, f.version) : f.name;
       const info = h("pre", { class: "small", hidden: true });
       const ib = h("button", { class: "secondary" }, "сведения");
       ib.onclick = async () => {
@@ -2359,12 +2368,12 @@ async function updateFiles() {
       };
       const go = h("button", { disabled: !f.fits }, "Установить");
       go.onclick = guard(async () => {
-        if (!confirm("Установить обновление " + f.version + "? Нынешняя система останется: если новая " +
+        if (!confirm("Установить обновление (" + title + ")? Нынешняя система останется: если новая " +
             "не запустится, приставка вернётся к ней.")) return;
         try {
           const r2 = await api("POST", "/api/update/run", { file: f.path });
           $$("#update-list button").forEach(b => { b.disabled = true; });
-          follow({ id: r2.job, kind: "update", title: f.version || f.name }, $("#update-job"), () => {
+          follow({ id: r2.job, kind: "update", title }, $("#update-job"), () => {
             updateState(); updateFiles();
           });
         } catch (e) { say(e); }
@@ -2374,8 +2383,9 @@ async function updateFiles() {
         if (!confirm("Удалить файл " + f.name + " с приставки?")) return;
         try { await api("DELETE", "/api/files/updates/" + encodeURIComponent(f.name)); updateFiles(); } catch (e) { say(e); }
       });
-      return h("div", { class: "entry" }, h("div", { class: "title" }, f.version || f.name),
+      return h("div", { class: "entry" }, h("div", { class: "title" }, title),
         h("div", { class: "meta" }, f.path + " · " + mb(f.size) +
+          (f.older ? " · старее установленной" : "") + (f.fits && !f.build ? " · без номера сборки" : "") +
           (f.fits ? "" : " · не для этой приставки (" + (f.firmware || "?") + ")")),
         h("div", { class: "actions" }, go, ib, del), info);
     }));

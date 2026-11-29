@@ -36,10 +36,14 @@ password (Wi-Fi is later, with a PIN on the screen).
   GET  /api/reports                the reports on the card and in /data
   GET|DELETE /api/reports/WHERE/NAME   one of them (WHERE card or data)
   GET  /api/update/files           the .upd files (/games/updates, /games,
-                                   /data/updates) with their update.ini
+                                   /data/updates) with their update.ini: by
+                                   build number (BUILD=), newest first, those
+                                   without one last; older than the system
+                                   that runs: older
   GET  /api/update/info?file=F     system-update --info F
   POST /api/update/run             {file}: a job of system-update
-  GET  /api/update/state           ab-state and both slots' versions
+  GET  /api/update/state           ab-state and both slots' versions and
+                                   build numbers
   POST /api/update/switch          the spare system from the next start
                                    (ab-state try), then the restart
   POST /api/reboot                 the restart
@@ -550,14 +554,34 @@ def install_line(job, w):
         job.emit("fail", code=code, arg=arg, text=install_text(code, arg))
 
 
+BUILD_RE = re.compile(r"^(\d{1,9})(-dirty)?$")
+
+
+def build_number(build):
+    """the number of a build number as BUILD= says it ("478", "478-dirty"),
+    None none (empty, anything else)"""
+    m = BUILD_RE.match(build or "")
+    return int(m.group(1)) if m else None
+
+
+def version_label(build, version):
+    """a version for the pages: its build number first, as it was without one"""
+    if build_number(build) is None:
+        return version or ""
+    return "сборка %s, %s" % (build, version) if version else "сборка %s" % build
+
+
 def update_work(path):
+    build = kv(update_ini(path) or "").get("BUILD")	# system-update says the version only
+    build = build if build_number(build) is not None else None
+
     def work(job):
         err = []
         for line in lines_of([SYSTEM_UPDATE, path], job, err):
             if isinstance(line, int):
                 if line == 0:
-                    job.emit("done", version="", text="Обновление установлено. Оно заработает после "
-                             "перезагрузки.")
+                    job.emit("done", version="", build=build, text="Обновление установлено. Оно заработает "
+                             "после перезагрузки.")
                 else:
                     msg = err[-1] if err else "код выхода %d" % line
                     if msg.startswith("system-update: "):
@@ -566,14 +590,15 @@ def update_work(path):
                 return
             log.info("system-update: %s", line)
             try:
-                update_line(job, line.split(" ", 2))
+                update_line(job, line.split(" ", 2), build)
             except (ValueError, IndexError):
                 log.warning("system-update said %r", line)
     return work
 
 
-def update_line(job, w):
-    """one line of system-update's (its words split: w)"""
+def update_line(job, w, build=None):
+    """one line of system-update's (its words split: w; build: the file's
+    build number)"""
     if w[0] == "step" and len(w) == 3 and "/" in w[1]:
         n, _, m = w[1].partition("/")
         job.emit("step", n=int(n), m=int(m), name=w[2], text=UPDATE_STEP.get(w[2], w[2]))
@@ -581,8 +606,8 @@ def update_line(job, w):
         job.emit("progress", percent=int(w[1]))
     elif w[0] == "done":
         v = " ".join(w[1:])	# "<built> <SDK commit>": a space in it
-        job.emit("done", version=v, text="Обновление %s установлено. Оно заработает после "
-                 "перезагрузки." % v)
+        job.emit("done", version=v, build=build, text="Обновление (%s) установлено. Оно заработает после "
+                 "перезагрузки." % version_label(build, v))
 
 
 # ---- what the pages show ----------------------------------------------------
@@ -880,7 +905,12 @@ def update_ini(path):
 
 
 def update_files():
-    mine = kv(read(RELEASE) or "").get("FIRMWARE", "")
+    """the update files: by build number, newest first; those without one
+    after them, by version (as before build numbers); older: a build
+    number less than the running system's"""
+    rel = kv(read(RELEASE) or "")
+    mine = rel.get("FIRMWARE", "")
+    running = build_number(rel.get("BUILD"))
     out = []
     for d in update_dirs():
         try:
@@ -892,10 +922,15 @@ def update_files():
             if not n.endswith(".upd") or n.startswith(".") or not os.path.isfile(p):
                 continue
             ini = kv(update_ini(p) or "")
+            number = build_number(ini.get("BUILD"))
             out.append({"path": p, "name": n, "size": os.path.getsize(p), "version": ini.get("VERSION"),
+                        "build": ini.get("BUILD") if number is not None else None, "number": number,
+                        "older": number is not None and running is not None and number < running,
                         "firmware": ini.get("FIRMWARE"), "fits": bool(ini) and ini.get("FIRMWARE") == mine,
                         "removable": d == os.path.join(GAMES, "updates") or d == os.path.join(DATA, "updates")})
-    return sorted(out, key=lambda u: u["version"] or "", reverse=True)
+    out.sort(key=lambda u: (u["version"] or "", u["path"]), reverse=True)
+    out.sort(key=lambda u: (u["number"] is None, -(u["number"] or 0)))	# stable: the version's order kept
+    return out
 
 
 def update_file_ok(path):
@@ -904,17 +939,32 @@ def update_file_ok(path):
             os.path.dirname(path) in update_dirs() and os.path.isfile(path))
 
 
+def slot_release(s):
+    """a slot's /etc/sdk-release (ab-state release), None no system there"""
+    rc, v, _ = run([AB_STATE, "release", s], timeout=30)
+    if rc or not v.strip():
+        return None
+    return kv(v)
+
+
+def release_version(rel):
+    """"<built> <SDK commit>" of a /etc/sdk-release (ab-state version's)"""
+    return " ".join(x for x in (rel.get("BUILT"), rel.get("SDK")) if x)
+
+
 def update_state():
     st = ab_state()
-    out = {"ab": st, "versions": {}}
+    out = {"ab": st, "versions": {}, "builds": {}}
     # not while system-update writes the other slot: ab-state would mount it
     busy = Jobs.running("update") or os.path.exists(UPDATE_LOCK)
     for s in ("a", "b"):
+        out["versions"][s] = out["builds"][s] = None	# None: no system there
         if s != st.get("running") and busy:
-            out["versions"][s] = None
             continue
-        rc, v, _ = run([AB_STATE, "version", s], timeout=30)
-        out["versions"][s] = (v.strip() or None) if rc == 0 else None	# None: no system there
+        rel = slot_release(s)
+        if rel is not None:
+            out["versions"][s] = release_version(rel) or None
+            out["builds"][s] = rel.get("BUILD") if build_number(rel.get("BUILD")) is not None else None
     out["busy"] = busy
     return out
 
@@ -3587,14 +3637,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if run_slot not in ("a", "b"):
                 return self.fail(400, "Система работает не из копии A или B.")
             other = "b" if run_slot == "a" else "a"
-            rc, v, _ = run([AB_STATE, "version", other], timeout=30)
-            if rc or not v.strip():
+            rel = slot_release(other)
+            if rel is None:
                 return self.fail(400, "Запасной системы нет.")
+            v = version_label(rel.get("BUILD"), release_version(rel))
             rc, _, err = run([AB_STATE, "try", other], timeout=30)
             if rc:
                 return self.fail(500, "Не удалось выбрать запасную систему: %s" % err.strip())
-            log.info("the other slot (%s, %s) from the next start: restarting", other, v.strip())
-            self.json({"ok": True, "text": "Приставка перезагружается с запасной системой (%s)." % v.strip()})
+            log.info("the other slot (%s, %s) from the next start: restarting", other, v)
+            self.json({"ok": True, "text": "Приставка перезагружается с запасной системой (%s)." % v})
             return self.reboot_later()
         self.fail(404, "?")
 

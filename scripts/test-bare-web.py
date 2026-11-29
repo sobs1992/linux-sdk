@@ -63,6 +63,8 @@ S=$STATE/ab
 case $1 in
 "") echo running=a; cat "$S" 2>/dev/null || printf 'ab_slot=a\nab_try=none\nab_left=0\nab_failed=none\n' ;;
 version) [ "$2" = a ] && echo "2026-11-25 aaaaaaa"; [ "$2" = b ] && [ -e "$STATE/has-b" ] && echo "2026-11-24 bbbbbbb"; exit 0 ;;
+release) [ "$2" = a ] && printf 'FIRMWARE=ogu\nBUILT=2026-11-25\nSDK=aaaaaaa\nBARE_APP=x\nBUILD=476\n'
+	[ "$2" = b ] && [ -e "$STATE/has-b" ] && printf 'FIRMWARE=ogu\nBUILT=2026-11-24\nSDK=bbbbbbb\nBARE_APP=y\n'; exit 0 ;;
 try) printf 'ab_slot=a\nab_try=%s\nab_left=3\nab_failed=none\n' "$2" > "$S"; echo "try $2" >> "$STATE/calls" ;;
 running) echo a ;;
 *) exit 1 ;;
@@ -293,11 +295,13 @@ def touch(p, data=b""):
         f.write(data)
 
 
-def make_upd(path, firmware="ogu", version="2026-11-25-test"):
-    """an update file as mkimage.sh makes it: update.ini first"""
+def make_upd(path, firmware="ogu", version="2026-11-25-test", build=None):
+    """an update file as mkimage.sh makes it: update.ini first (BUILD= last,
+    none: made before build numbers)"""
     with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as t:
         for name, data in (("update.ini", ("FIRMWARE=%s\nVERSION=%s\nSYSTEM=system.tar.xz\nSHA256=00\n"
-                                           "SIZE_MB=1\n" % (firmware, version)).encode()),
+                                           "SIZE_MB=1\n%s" % (firmware, version, "BUILD=%s\n" % build if build else "")
+                                           ).encode()),
                            ("system.tar.xz", b"not really")):
             i = tarfile.TarInfo(name)
             i.size = len(data)
@@ -787,6 +791,48 @@ class Test(unittest.TestCase):
         self.assertEqual(jreq("GET", "/api/reports")[1]["reports"][0]["where"], "data")
         self.assertEqual(req("DELETE", "/api/reports/data/x.txt")[0], 200)
 
+    def test_update_builds(self):
+        """the files by build number, newest first (1000 above 478: numbers,
+        not text), older than the running build (476) said, those without
+        one (or with no number in BUILD=) last by version; the job's done
+        says the file's build"""
+        d = os.path.join(GAMES, "updates")
+        files = {"n478.upd": ("2026-11-30 ffeeddc", "478"), "n1000.upd": ("2026-12-30 1111111", "1000"),
+                 "n475d.upd": ("2026-11-29 0a0b0c0-dirty", "475-dirty"), "n470.upd": ("2026-11-28 0000001", "470"),
+                 "old1.upd": ("2026-11-29 ec7dc7d", None), "old2.upd": ("2026-11-23 c4946f8-dirty", None),
+                 "bad.upd": ("2026-11-31 zzzzzzz", "12x"), "n476.upd": ("2026-11-25 aaaaaaa", "476")}
+        for n, (v, b) in files.items():
+            make_upd(os.path.join(d, n), version=v, build=b)
+        with open(ENV["BARE_WEB_RELEASE"]) as f:
+            rel0 = f.read()
+        try:
+            with open(ENV["BARE_WEB_RELEASE"], "w") as f:
+                f.write(rel0 + "BUILD=476\n")
+            got = jreq("GET", "/api/update/files")[1]["files"]
+            self.assertEqual([f["name"] for f in got],
+                             ["n1000.upd", "n478.upd", "n476.upd", "n475d.upd", "n470.upd", "bad.upd", "old1.upd",
+                              "old2.upd"])
+            by = {f["name"]: f for f in got}
+            self.assertEqual([n for n in by if by[n]["older"]], ["n475d.upd", "n470.upd"])
+            self.assertEqual((by["n475d.upd"]["build"], by["n475d.upd"]["number"]), ("475-dirty", 475))
+            self.assertEqual((by["bad.upd"]["build"], by["bad.upd"]["number"]), (None, None))
+            self.assertEqual((by["old1.upd"]["build"], by["old1.upd"]["older"]), (None, False))
+            # the running system without a build number: nothing is older
+            with open(ENV["BARE_WEB_RELEASE"], "w") as f:
+                f.write(rel0)
+            self.assertFalse(any(f["older"] for f in jreq("GET", "/api/update/files")[1]["files"]))
+            ev = events(jreq("POST", "/api/update/run", {"file": os.path.join(d, "n1000.upd")})[1]["job"])
+            self.assertEqual((ev[-1]["type"], ev[-1]["build"]), ("done", "1000"))
+            self.assertIn("Обновление (сборка 1000, 2026-11-25 test123-dirty) установлено", ev[-1]["text"])
+            ev = events(jreq("POST", "/api/update/run", {"file": os.path.join(d, "old1.upd")})[1]["job"])
+            self.assertEqual(ev[-1]["build"], None)
+            self.assertIn("Обновление (2026-11-25 test123-dirty) установлено", ev[-1]["text"])
+        finally:
+            with open(ENV["BARE_WEB_RELEASE"], "w") as f:
+                f.write(rel0)
+            for n in files:
+                os.remove(os.path.join(d, n))
+
     def test_update(self):
         upd = os.path.join(GAMES, "updates", "ogu-2026-11-25-test.upd")
         other = os.path.join(GAMES, "updates", "oga-2026-11-25.upd")
@@ -810,7 +856,7 @@ class Test(unittest.TestCase):
         self.assertEqual([e["n"] for e in ev if e["type"] == "step"], [1, 2, 2, 2, 6])
         self.assertEqual(ev[-1]["type"], "done")
         self.assertEqual(ev[-1]["version"], "2026-11-25 test123-dirty")
-        self.assertIn("2026-11-25 test123-dirty установлено", ev[-1]["text"])
+        self.assertIn("(2026-11-25 test123-dirty) установлено", ev[-1]["text"])
         self.assertIn("run " + upd, calls())
         # a failure: system-update's own words
         touch(os.path.join(STATE, "fail-update"))
@@ -820,12 +866,16 @@ class Test(unittest.TestCase):
         # the state; the switch to the spare one needs one
         st = jreq("GET", "/api/update/state")[1]
         self.assertEqual(st["versions"]["a"], "2026-11-25 aaaaaaa")
+        self.assertEqual(st["builds"], {"a": "476", "b": None})
         self.assertEqual(st["versions"]["b"], None)
         self.assertEqual(jreq("POST", "/api/update/switch")[0], 400)
         self.assertNotIn("reboot", calls())
         touch(os.path.join(STATE, "has-b"))
         self.assertEqual(jreq("GET", "/api/update/state")[1]["versions"]["b"], "2026-11-24 bbbbbbb")
-        self.assertEqual(jreq("POST", "/api/update/switch")[0], 200)
+        self.assertEqual(jreq("GET", "/api/update/state")[1]["builds"]["b"], None)	# older than build numbers
+        s, r = jreq("POST", "/api/update/switch")
+        self.assertEqual(s, 200)
+        self.assertIn("(2026-11-24 bbbbbbb)", r["text"])
         deadline = time.time() + 5
         while "reboot" not in calls() and time.time() < deadline:
             time.sleep(0.1)
