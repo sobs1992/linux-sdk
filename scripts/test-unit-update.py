@@ -303,6 +303,23 @@ class T(unittest.TestCase):
         self.assertIn("cannot format", line)
         self.assertFalse(any(c.startswith("(sleep") for c in u.cmds))	# no reboot
 
+    def test_game_started_during_install(self):
+        # the check passed, then a game was started while the package was
+        # copied and installed: installed, not restarted
+        class Late(FakeUnit):
+            def sh(self, cmd, timeout=60, stdin=None):
+                r = super().sh(cmd, timeout, stdin)
+                if cmd.startswith("system-update"):
+                    self.extra = 'state_running="worms"\n'
+                return r
+        u = Late()
+        res = uu.run_units([u], self.pkg, lambda m: None)
+        code, line = res[u.name]
+        self.assertEqual(code, uu.EXIT_FAIL, line)
+        self.assertIn("NOT restarted: a game runs: worms", line)
+        self.assertTrue(any(c.startswith("system-update") for c in u.cmds))
+        self.assertFalse(any(c.startswith("(sleep") for c in u.cmds), u.cmds)	# no reboot
+
     def test_no_restart(self):
         u, (code, line) = self.run1(reboots="same")
         self.assertEqual(code, uu.EXIT_LOST, line)

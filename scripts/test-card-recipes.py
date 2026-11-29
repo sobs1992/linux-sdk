@@ -429,6 +429,21 @@ class T(unittest.TestCase):
         self.assertEqual(len([n for n in left if n[0].isdigit()]), 5)
         self.assertIn("mine", left)	# not one of these: left
 
+    def test_backups_clock_wrong(self):
+        # the clock at a year 2000 (a flat RTC): this run's copies sort
+        # first by name and are the only ones of what it replaced: kept
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import cardrecipes
+        top = os.path.join(self.data, "sdk-backup/recipes")
+        for i in range(5):
+            os.makedirs(os.path.join(top, "2026-11-2%d-100000" % i))
+        os.makedirs(os.path.join(top, "2000-01-01-000012"))
+        cardrecipes.prune_backups(top, current="2000-01-01-000012")
+        left = sorted(os.listdir(top))
+        self.assertIn("2000-01-01-000012", left)
+        self.assertEqual(len(left), 5)
+        self.assertNotIn("2026-11-20-100000", left)	# the oldest other went
+
     def site_recipe(self, folder):
         """the site's view of a game's recipe (bare_web.Recipe.describe), its
         places this test's"""

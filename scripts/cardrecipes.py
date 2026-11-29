@@ -285,12 +285,18 @@ def plan(games, root, fw, mark_covers, sections, log):
     return todo, covers
 
 
-def prune_backups(top, keep=BACKUPS_KEPT):
+def prune_backups(top, keep=BACKUPS_KEPT, current=None):
+    """the oldest runs' copies removed, `keep` left. Never the run going on
+    (`current`): with the clock wrong (a year 2000 after a flat RTC) its
+    name sorts first, and its copies are the only ones of what it replaced"""
     try:
-        runs = sorted(n for n in os.listdir(top) if re.match(r"^\d{4}-\d\d-\d\d-\d{6}$", n))
+        runs = sorted(n for n in os.listdir(top)
+                      if re.match(r"^\d{4}-\d\d-\d\d-\d{6}$", n) and n != current)
     except OSError:
         return
-    for n in runs[:-keep] if len(runs) > keep else []:
+    if current:
+        keep -= 1
+    for n in runs[:len(runs) - keep] if len(runs) > keep else []:
         shutil.rmtree(os.path.join(top, n), ignore_errors=True)
 
 
@@ -342,7 +348,7 @@ def refresh(games, data, root, begin, end, force=False, log=print, step=None):
                 res["errors"].append("%s: %s" % (d, e))
                 log("%s: %s" % (d, e))
         if os.path.isdir(backup):
-            prune_backups(os.path.dirname(backup))
+            prune_backups(os.path.dirname(backup), current=os.path.basename(backup))
         if not res["errors"]:
             new_mark = mark_text(fw_id, covers)
             if new_mark != mtext:

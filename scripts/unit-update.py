@@ -259,6 +259,22 @@ def parse_probe(text):
     return v
 
 
+def in_use(p):
+    """what a restart of the unit would break now, None: nothing"""
+    if p.get("usb_disk"):
+        return "the card is given to a computer as a USB disk"
+    if p.get("lock_install"):
+        return "a game is being installed or removed (game-install)"
+    run = p.get("state_running", "").strip('"') if p.get("state_running") and int(p.get("state_age") or 99) <= 3 else ""
+    run = run or p.get("games_running", "")
+    if run:
+        return "a game runs: %s" % run
+    procs = [c for c in p.get("procs", []) if GAME_PROCS.match(c)]
+    if procs:
+        return "a game's processes run: %s" % " ".join(sorted(set(procs)))
+    return None
+
+
 def refusal(p, pkg):
     """why this unit must not be updated now, None: it may be"""
     if not p.get("boot_id"):
@@ -275,13 +291,9 @@ def refusal(p, pkg):
         return "an update is being installed (system-update)"
     if p.get("lock_install"):
         return "a game is being installed or removed (game-install)"
-    run = p.get("state_running", "").strip('"') if p.get("state_running") and int(p.get("state_age") or 99) <= 3 else ""
-    run = run or p.get("games_running", "")
-    if run:
-        return "a game runs: %s" % run
-    procs = [c for c in p["procs"] if GAME_PROCS.match(c)]
-    if procs:
-        return "a game's processes run: %s" % " ".join(sorted(set(procs)))
+    why = in_use(p)
+    if why:
+        return why
     try:
         free = int(p.get("data_free_kb") or 0)
     except ValueError:
@@ -427,6 +439,14 @@ class Unit:
         if ab.get("ab_try") != new_slot:
             raise Fail("after the install ab_try=%s, not slot %s" % (ab.get("ab_try"), new_slot))
         self.step("install", t)
+
+        # the copy and the install took most of a minute: a game started on
+        # the unit meanwhile must not be cut by the restart
+        rc, o = self.sh(PROBE)
+        why = in_use(parse_probe(o)) if rc == 0 else None
+        if why:
+            raise Fail("installed in slot %s, NOT restarted: %s (started during the install). The new system "
+                       "starts at the unit's next restart; nothing else was checked" % (new_slot, why))
 
         t = self.now()
         self.sh("(sleep 1; /sbin/reboot) > /dev/null 2>&1 < /dev/null &", timeout=15)

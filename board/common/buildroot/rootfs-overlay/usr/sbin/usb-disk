@@ -114,9 +114,11 @@ stop() {
 	games-mount start $devs || { log "cannot mount /games"; return 1; }
 	rm -f $STATE
 	log "back on /games:" $devs
-	# a card of another device, or one the computer wrote: its games'
-	# recipe files as this system's (GO Ultra; bare_app is told to reload)
-	! command -v card-recipes >/dev/null || card-recipes
+	# a card of another device (its mark is not this system's): its games'
+	# recipe files as this system's (GO Ultra; bare_app is told to reload).
+	# The card is back either way: a failure there is card-recipes' own to
+	# say, not this stop's
+	! command -v card-recipes >/dev/null || card-recipes || true
 }
 
 # fsck of a partition, repairing what it can (exit 1: repaired)
