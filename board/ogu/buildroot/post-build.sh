@@ -35,7 +35,14 @@ rm -rf "$R"
 mkdir -p "$R/scripts" "$R/apps/bare_app/ports/wine"
 cp -r "$SDK_DIR/games" "$R/"
 find "$R" -name __pycache__ -prune -exec rm -rf {} +
-cp "$SDK_DIR/scripts/gamerecipe.py" "$SDK_DIR/scripts/game_pictures.py" "$R/scripts/"
+cp "$SDK_DIR/scripts/gamerecipe.py" "$SDK_DIR/scripts/game_pictures.py" "$SDK_DIR/scripts/cardrecipes.py" "$R/scripts/"
+# the recipe files of the card's games as this system has them, for
+# card-recipes on the board: the list, its id, the covers made here (their
+# pictures are the PC's: lab/), cached by their inputs in output/<fw>/
+# card-covers (docs/update-tools-plan.md). The PC's Python: Pillow.
+/usr/bin/python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import cardrecipes; \
+print("card recipes: %d files" % cardrecipes.build(sys.argv[1], sys.argv[2], sys.argv[3]))' \
+	"$SDK_DIR" "$R" "$BASE_DIR/../card-covers"
 cp "$SDK_DIR/apps/bare_app/ports/wine/wine.ini" "$R/apps/bare_app/ports/wine/"
 install -m 0755 "$SDK_DIR/scripts/game-install" "$1/usr/bin/game-install"
 # the user guide as one HTML file: game-install prepare-card puts it on the

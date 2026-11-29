@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Tests of the card's recipe files kept as the system's (scripts/cardrecipes.py,
+game-install recipes; docs/update-tools-plan.md), on copies only: a recipe
+root of three small games made here, a card directory in a temporary
+directory (~/.cache), the real card-rw with its test hooks and a mount that
+makes the card directory writable or not (chmod). No real card, no lab/, no
+links to either. Run: python3 scripts/test-card-recipes.py"""
+import hashlib
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+SDK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CARD_RW = os.path.join(SDK, "board/common/buildroot/rootfs-overlay/usr/sbin/card-rw")
+GAME_INSTALL = os.path.join(SDK, "scripts", "game-install")
+
+MANIFEST = """\
+[image]
+name = test
+
+[alpha]
+detect = a.exe
+overlay = games/alpha/overlay
+cover = pics/alpha.png
+cover_crop = fit
+
+[beta]
+detect = b.exe | data/b.dat
+overlay = games/beta/overlay
+cover = pics/beta.png
+
+[gamma]
+detect = g.exe
+overlay = games/gamma/overlay
+
+[delta]
+detect = d.exe
+overlay = games/delta/overlay
+"""
+
+# mount -o remount,rw|ro DIR: the card's line in $MOUNTS, the card writable or
+# not for this user (chmod); $T/fail-rw: a card the kernel keeps read-only
+MOUNT = r"""#!/bin/sh
+how=${2#remount,}
+dir=$3
+if [ "$how" = rw ] && [ -e "$T/fail-rw" ]; then echo "mount: $dir: read-only file system" >&2; exit 1; fi
+sed -i "s#^\(\S* $dir \S* \)[a-z]*,#\1$how,#" "$T/mounts"
+if [ "$how" = rw ]; then chmod -R u+w "$dir"; else chmod -R a-w "$dir"; fi
+"""
+
+CARD_RW_WRAP = """#!/bin/sh
+export CARD_RW_CARD="$T/card" CARD_RW_STATE="$T/card-rw" CARD_RW_LOCK="$T/card-rw.lock" \
+	CARD_RW_MOUNTS="$T/mounts" CARD_RW_MOUNT="$T/bin/mount" CARD_RW_LOG="$T/card-rw.log" CARD_RW_PAUSE=0
+exec sh %s "$@"
+""" % CARD_RW
+
+
+def md5(p):
+    with open(p, "rb") as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
+def write(p, data):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb" if isinstance(data, bytes) else "w") as f:
+        f.write(data)
+
+
+def picture(p, colour):
+    from PIL import Image
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    Image.new("RGB", (300, 200), colour).save(p)
+
+
+def snapshot(top):
+    """every path under top: its md5 (a link: where it points)"""
+    out = {}
+    for d, dirs, files in os.walk(top):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            rel = os.path.relpath(p, top)
+            if os.path.islink(p):
+                out[rel] = "link:" + os.readlink(p)
+            elif os.path.isfile(p):
+                out[rel] = md5(p) + " %d" % os.stat(p).st_mtime_ns
+            else:
+                out[rel] = "dir"
+    return out
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        base = os.path.expanduser("~/.cache/claude-r10")
+        os.makedirs(base, exist_ok=True)
+        self.t = t = tempfile.mkdtemp(prefix="cardrec-", dir=base)
+        # the recipes as post-build.sh makes them: the scripts copied from the SDK
+        r = self.root = os.path.join(t, "recipes")
+        write(os.path.join(r, "games", "games.manifest"), MANIFEST)
+        write(os.path.join(r, "games/alpha/overlay/wine.ini"), "[game]\nname = Alpha\nexe = a.exe\nnew = 1\n")
+        write(os.path.join(r, "games/alpha/overlay/profile/prefs.prop"), "system's first prefs\n")
+        write(os.path.join(r, "games/beta/overlay/game.ini"), "[game]\nname = Beta\nnew = 1\n")
+        write(os.path.join(r, "games/beta/overlay/save/player.cfg"), "system's player.cfg\n")
+        write(os.path.join(r, "games/gamma/overlay/wine.ini"), "[game]\nname = Gamma\nnew = 1\n")
+        write(os.path.join(r, "games/delta/overlay/wine.ini"), "[game]\nname = Delta\nnew = 1\n")
+        picture(os.path.join(r, "pics/alpha.png"), (200, 30, 30))
+        picture(os.path.join(r, "pics/beta.png"), (30, 30, 200))
+        os.makedirs(os.path.join(r, "scripts"))
+        for n in ("gamerecipe.py", "game_pictures.py", "cardrecipes.py"):
+            shutil.copy(os.path.join(SDK, "scripts", n), os.path.join(r, "scripts", n))
+        self.build()
+        # the card: what a device has
+        c = self.card = os.path.join(t, "card")
+        self.data = os.path.join(t, "data")
+        os.makedirs(self.data)
+        self.fw_files()
+        # alpha: old recipe and cover, the player's prefs and save
+        write(os.path.join(c, "alpha/a.exe"), b"MZ")
+        write(os.path.join(c, "alpha/wine.ini"), "[game]\nname = Alpha\nexe = a.exe\n")
+        picture(os.path.join(c, "alpha/cover.png"), (0, 200, 0))
+        write(os.path.join(c, "alpha/profile/prefs.prop"), "the player's prefs\n")
+        write(os.path.join(c, "alpha/save1.sav"), b"save")
+        # beta: as the system's
+        write(os.path.join(c, "beta/b.exe"), b"MZ")
+        write(os.path.join(c, "beta/data/b.dat"), b"d")
+        shutil.copy(os.path.join(r, "games/beta/overlay/game.ini"), os.path.join(c, "beta/game.ini"))
+        shutil.copy(os.path.join(r, "card/covers/beta.png"), os.path.join(c, "beta/cover.png"))
+        write(os.path.join(c, "beta/save/player.cfg"), "the player's own player.cfg\n")
+        # gamma: a link to a directory elsewhere (a copy of a game here)
+        write(os.path.join(t, "elsewhere/gamma/g.exe"), b"MZ")
+        write(os.path.join(t, "elsewhere/gamma/wine.ini"), "old gamma\n")
+        os.symlink(os.path.join(t, "elsewhere/gamma"), os.path.join(c, "gamma"))
+        # alpha in a folder of another name, a game no recipe knows, not games
+        write(os.path.join(c, "alpha-copy/a.exe"), b"MZ")
+        write(os.path.join(c, "alpha-copy/wine.ini"), "old alpha copy\n")
+        # delta's folder holding alpha (the player's choice of a name)
+        write(os.path.join(c, "delta/a.exe"), b"MZ")
+        write(os.path.join(c, "delta/wine.ini"), "the player's alpha in delta\n")
+        write(os.path.join(c, "zeta/z.exe"), b"MZ")
+        write(os.path.join(c, "zeta/wine.ini"), "[game]\nname = Zeta\n")
+        write(os.path.join(c, "recipes/alpha/wine.ini"), "[game]\nfps_limit = 30\ngone_key = 1\n")
+        write(os.path.join(c, "install/readme.txt"), "x")
+        # the mount and card-rw of the test
+        b = os.path.join(t, "bin")
+        write(os.path.join(b, "mount"), MOUNT)
+        write(os.path.join(b, "card-rw"), CARD_RW_WRAP)
+        for n in ("mount", "card-rw"):
+            os.chmod(os.path.join(b, n), 0o755)
+        write(os.path.join(t, "mounts"), "/dev/test %s exfat ro,noatime 0 0\n" % c)
+        subprocess.run(["chmod", "-R", "a-w", c], check=True)
+        self.run_dir = os.path.join(t, "run")
+        os.makedirs(os.path.join(self.run_dir, "bare_app"))
+        self.env = dict(os.environ, T=t, GAME_INSTALL_GAMES=c, GAME_INSTALL_DATA=self.data,
+                        GAME_INSTALL_RECIPES=r, GAME_INSTALL_REDIST=os.path.join(t, "redist"),
+                        GAME_INSTALL_LOCK=os.path.join(t, "gi.lock"), GAME_INSTALL_CARD_RW=os.path.join(b, "card-rw"),
+                        GAME_INSTALL_GUIDE=os.path.join(t, "guide.html"), GAME_INSTALL_RUN=self.run_dir,
+                        GAME_INSTALL_CTL=os.path.join(t, "no-ctl"), GAME_INSTALL_TRACE=os.path.join(t, "trace"))
+
+    def tearDown(self):
+        subprocess.run(["chmod", "-R", "u+w", self.t])
+        # nothing mounted here: a directory of plain files and links
+        with open("/proc/mounts") as f:
+            self.assertNotIn(" " + self.t, f.read())
+        shutil.rmtree(self.t)
+
+    def build(self):
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1] + '/scripts'); "
+                            "import cardrecipes; cardrecipes.build(sys.argv[1], sys.argv[1], sys.argv[2])",
+                            self.root, os.path.join(self.t, "cover-cache")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def fw_files(self):
+        r = self.root
+        self.fw = {"alpha/wine.ini": md5(os.path.join(r, "games/alpha/overlay/wine.ini")),
+                   "alpha/cover.png": md5(os.path.join(r, "card/covers/alpha.png")),
+                   "beta/game.ini": md5(os.path.join(r, "games/beta/overlay/game.ini")),
+                   "beta/cover.png": md5(os.path.join(r, "card/covers/beta.png"))}
+        self.fw_id = open(os.path.join(r, "card/id")).read().strip()
+
+    def run_gi(self, *args, env=None):
+        r = subprocess.run([sys.executable, GAME_INSTALL, "recipes"] + list(args), env=env or self.env,
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def card_rw_status(self):
+        r = subprocess.run([os.path.join(self.t, "bin", "card-rw"), "status"], env=self.env,
+                           capture_output=True, text=True)
+        return r.stdout.strip()
+
+    def assert_ro(self):
+        self.assertEqual(self.card_rw_status(), "mounted=1 rw=0 writers=0 ours=0")
+        self.assertIn(" ro,", open(os.path.join(self.t, "mounts")).read())
+
+    def mark(self):
+        try:
+            return open(os.path.join(self.card, ".recipes")).read()
+        except OSError:
+            return None
+
+    # what must never change: the player's files, other games, not games
+    UNTOUCHED = ("alpha/profile/prefs.prop", "alpha/save1.sav", "alpha/a.exe", "beta/save/player.cfg",
+                 "alpha-copy/wine.ini", "delta/wine.ini", "zeta/wine.ini", "recipes/alpha/wine.ini", "install/readme.txt")
+
+    def assert_untouched(self, before, after):
+        for k in self.UNTOUCHED:
+            self.assertEqual(before[k], after[k], k)
+        self.assertEqual(after["gamma"], before["gamma"])
+        self.assertEqual(open(os.path.join(self.t, "elsewhere/gamma/wine.ini")).read(), "old gamma\n")
+
+    # ---- the matrix -------------------------------------------------------------
+
+    def test_old_card(self):
+        before = snapshot(self.card)
+        old_ini = open(os.path.join(self.card, "alpha/wine.ini"), "rb").read()
+        old_cover = open(os.path.join(self.card, "alpha/cover.png"), "rb").read()
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("changed alpha", out)
+        self.assertNotIn("changed beta", out)
+        self.assertIn("done 1", out)
+        after = snapshot(self.card)
+        for k, v in self.fw.items():
+            self.assertEqual(md5(os.path.join(self.card, k)), v, k)	# invariant 5
+        self.assertEqual(after["beta/game.ini"], before["beta/game.ini"])	# same: not written
+        self.assertEqual(after["beta/cover.png"], before["beta/cover.png"])
+        self.assert_untouched(before, after)	# invariant 1
+        self.assert_ro()	# invariant 3
+        # the old ones on /data
+        bk = os.path.join(self.data, "sdk-backup", "recipes")
+        runs = os.listdir(bk)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(open(os.path.join(bk, runs[0], "alpha/wine.ini"), "rb").read(), old_ini)
+        self.assertEqual(open(os.path.join(bk, runs[0], "alpha/cover.png"), "rb").read(), old_cover)
+        m = self.mark()
+        self.assertTrue(m.startswith("id %s\n" % self.fw_id), m)
+        self.assertIn("cover alpha ", m)
+        self.assertIn("cover beta ", m)
+        self.assertNotIn("gamma", m)
+        # invariant 4: again, nothing written, card-rw not even asked
+        log = open(os.path.join(self.t, "card-rw.log")).read()
+        snap = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual((rc, out.strip()), (0, "done current"), err)
+        self.assertEqual(snapshot(self.card), snap)
+        self.assertEqual(open(os.path.join(self.t, "card-rw.log")).read(), log)
+        # --force: every game looked at, still nothing written
+        rc, out, err = self.run_gi("--force")
+        self.assertEqual((rc, out.strip()), (0, "done 0"), err)
+        self.assertEqual(snapshot(self.card), snap)
+        self.assertEqual(open(os.path.join(self.t, "card-rw.log")).read(), log)
+
+    def test_fresh_card(self):
+        # all as the system's, no mark: only the mark written
+        subprocess.run(["chmod", "-R", "u+w", self.card], check=True)
+        shutil.copy(os.path.join(self.root, "games/alpha/overlay/wine.ini"), os.path.join(self.card, "alpha/wine.ini"))
+        shutil.copy(os.path.join(self.root, "card/covers/alpha.png"), os.path.join(self.card, "alpha/cover.png"))
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("done 0", out)
+        after = snapshot(self.card)
+        self.assertEqual(set(after) - set(before), {".recipes"})
+        self.assertEqual({k: v for k, v in after.items() if k != ".recipes"}, before)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "sdk-backup")))
+        self.assert_ro()
+
+    def test_mark_current_reads_nothing(self):
+        # the mark is the system's: the old alpha is not even looked at
+        subprocess.run(["chmod", "u+w", self.card], check=True)
+        write(os.path.join(self.card, ".recipes"), "id %s\n" % self.fw_id)
+        subprocess.run(["chmod", "a-w", self.card], check=True)
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual((rc, out.strip()), (0, "done current"), err)
+        self.assertEqual(snapshot(self.card), before)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "card-rw.log")))
+        self.assertFalse(os.path.exists(os.path.join(self.t, "trace")))
+
+    def test_system_changed(self):
+        # the next system: alpha's recipe changes again, beta's cover's inputs
+        self.run_gi()
+        write(os.path.join(self.root, "games/alpha/overlay/wine.ini"), "[game]\nname = Alpha\nexe = a.exe\nnew = 2\n")
+        picture(os.path.join(self.root, "pics/beta.png"), (30, 200, 200))
+        os.utime(os.path.join(self.root, "pics/beta.png"), ns=(1, 1))
+        self.build()
+        self.fw_files()
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("changed alpha", out)
+        self.assertIn("changed beta", out)
+        for k, v in self.fw.items():
+            self.assertEqual(md5(os.path.join(self.card, k)), v, k)
+        self.assertTrue(self.mark().startswith("id %s\n" % self.fw_id))
+        self.assert_ro()
+
+    def test_cover_by_inputs_not_bytes(self):
+        # the cover made on the board (other bytes, same inputs) recorded in
+        # the mark: a new system with the same cover inputs leaves it
+        rc, out, err = self.run_gi()
+        subprocess.run(["chmod", "-R", "u+w", self.card], check=True)
+        picture(os.path.join(self.card, "beta/cover.png"), (31, 30, 200))	# "made on the board"
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        write(os.path.join(self.root, "games/alpha/overlay/wine.ini"), "new = 3\n")	# a new system
+        self.build()
+        self.fw_files()
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("changed beta", out)
+        self.assertEqual(snapshot(self.card)["beta/cover.png"], before["beta/cover.png"])
+
+    def test_read_only_card(self):
+        write(os.path.join(self.t, "fail-rw"), "")
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 1)
+        self.assertIn("fail error", out)
+        self.assertIn("cannot be made writable", out)
+        self.assertEqual(snapshot(self.card), before)
+        self.assertIsNone(self.mark())
+        self.assert_ro()
+
+    def test_game_running(self):
+        write(os.path.join(self.run_dir, "bare_app/state.json"), json.dumps({"running": "alpha"}))
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 1)
+        self.assertIn("fail game alpha", out)
+        self.assertEqual(snapshot(self.card), before)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "card-rw.log")))
+        # an old state.json says nothing
+        os.utime(os.path.join(self.run_dir, "bare_app/state.json"), (time.time() - 10, time.time() - 10))
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_game_running_games_json(self):
+        write(os.path.join(self.run_dir, "bare_app/games.json"),
+              json.dumps({"version": 1, "pid": 1, "running": {"folder": "beta"}, "games": []}))
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 1)
+        self.assertIn("fail game beta", out)
+
+    def test_usb_disk(self):
+        write(os.path.join(self.run_dir, "usb-disk"), "/dev/x\n")
+        before = snapshot(self.card)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 1)
+        self.assertIn("fail usb-disk", out)
+        self.assertEqual(snapshot(self.card), before)
+
+    def test_one_game_fails(self):
+        # beta cannot be done (a directory where its temporary file goes):
+        # alpha is, no mark
+        subprocess.run(["chmod", "-R", "u+w", self.card], check=True)
+        write(os.path.join(self.card, "beta/game.ini"), "old beta\n")
+        os.makedirs(os.path.join(self.card, "beta/.game.ini.recipe-new/x"))
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("changed alpha", out)
+        self.assertIn("fail error beta", out)
+        self.assertEqual(md5(os.path.join(self.card, "alpha/wine.ini")), self.fw["alpha/wine.ini"])
+        self.assertIsNone(self.mark())
+        self.assert_ro()
+
+    def test_stopped_between_games(self):
+        # killed (power gone) after alpha's files, before beta's: then again
+        subprocess.run(["chmod", "-R", "u+w", self.card], check=True)
+        write(os.path.join(self.card, "beta/game.ini"), "old beta\n")
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        env = dict(self.env, GAME_INSTALL_TRACE_PAUSE="0.3")
+        trace = os.path.join(self.t, "trace")
+        p = subprocess.Popen([sys.executable, GAME_INSTALL, "recipes"], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        pid = p.pid
+        t0 = time.time()
+        while time.time() - t0 < 30:
+            if os.path.exists(trace) and "game beta" in open(trace).read():
+                break
+            time.sleep(0.02)
+        os.kill(pid, signal.SIGKILL)
+        p.wait()
+        self.assertIn("write alpha cover.png", open(trace).read())
+        self.assertNotIn("write beta", open(trace).read())
+        self.assertEqual(md5(os.path.join(self.card, "alpha/wine.ini")), self.fw["alpha/wine.ini"])
+        self.assertEqual(open(os.path.join(self.card, "beta/game.ini")).read(), "old beta\n")
+        self.assertIsNone(self.mark())
+        # every recipe file whole: old or new
+        for k in self.fw:
+            self.assertIn(md5(os.path.join(self.card, k)), (self.fw[k], md5(os.path.join(self.card, k))))
+        os.remove(trace)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("changed beta", out)
+        self.assertNotIn("changed alpha", out)
+        for k, v in self.fw.items():
+            self.assertEqual(md5(os.path.join(self.card, k)), v, k)
+        self.assertTrue(self.mark().startswith("id "))
+        self.assert_ro()	# the killed writer dropped by card-rw
+
+    def test_left_by_power_loss(self):
+        # a temporary file left beside alpha's wine.ini, its cover gone
+        subprocess.run(["chmod", "-R", "u+w", self.card], check=True)
+        write(os.path.join(self.card, "alpha/.wine.ini.recipe-new"), "[game]\nname = Al")
+        write(os.path.join(self.card, "beta/.game.ini.recipe-new"), "[game]\nna")	# beta's own is current
+        os.remove(os.path.join(self.card, "alpha/cover.png"))
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse(os.path.exists(os.path.join(self.card, "alpha/.wine.ini.recipe-new")))
+        self.assertFalse(os.path.exists(os.path.join(self.card, "beta/.game.ini.recipe-new")))
+        for k, v in self.fw.items():
+            self.assertEqual(md5(os.path.join(self.card, k)), v, k)
+
+    def test_backups_kept(self):
+        for i in range(7):
+            os.makedirs(os.path.join(self.data, "sdk-backup/recipes/2026-01-0%d-000000" % (i + 1)))
+        os.makedirs(os.path.join(self.data, "sdk-backup/recipes/mine"))
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, err)
+        left = sorted(os.listdir(os.path.join(self.data, "sdk-backup/recipes")))
+        self.assertEqual(len([n for n in left if n[0].isdigit()]), 5)
+        self.assertIn("mine", left)	# not one of these: left
+
+    def site_recipe(self, folder):
+        """the site's view of a game's recipe (bare_web.Recipe.describe), its
+        places this test's"""
+        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import bare_web; "
+                "r = bare_web.Recipe({'folder': sys.argv[2], 'kind': 'wine', 'dir': sys.argv[3]}); "
+                "d = r.describe({}); print(json.dumps({k: d.get(k) for k in "
+                "('layer_version', 'layer_problem', 'effective', 'layer', 'editable')}))")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BARE_WEB_")}
+        # every place of the site in this test's directory (none of the device's)
+        nowhere = os.path.join(self.t, "web-none")
+        for k in ("LOGS", "POWER", "RELEASE", "GAME_INSTALL", "BARE_REPORT", "SYSTEM_UPDATE", "AB_STATE",
+                  "USB_DISK", "UNIT", "REBOOT", "BARE_BACKUP", "UPDATE_LOCK", "CTL", "WINE", "SHOT",
+                  "SYS_INPUT", "DEV_INPUT", "CARD_RW", "IP", "ERRORS", "INSTALL_LOCK", "BACKUP_LOCK",
+                  "MOUNTS"):
+            env["BARE_WEB_" + k] = os.path.join(nowhere, k.lower())
+        env.update(BARE_WEB_GAMES=self.card, BARE_WEB_DATA=self.data, BARE_WEB_RUN=self.run_dir,
+                   BARE_WEB_STATIC=os.path.join(self.t, "static"), BARE_WEB_LOG=os.path.join(self.t, "web.log"),
+                   BARE_WEB_CONF=os.path.join(self.t, "bare_app.conf"), BARE_WEB_NATIVE_DIRS=self.card,
+                   BARE_WEB_STREAM="1")
+        r = subprocess.run([sys.executable, "-c", code,
+                            os.path.join(SDK, "board/common/buildroot/rootfs-overlay/usr/lib/bare-web"),
+                            folder, os.path.join(self.card, folder)], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def test_layer_over_new_base(self):
+        # the player's layer of alpha (fps_limit, gone_key: a key the base
+        # does not have) read by the site over the old base and the new one
+        before = self.site_recipe("alpha")
+        layer = open(os.path.join(self.card, "recipes/alpha/wine.ini"), "rb").read()
+        rc, out, err = self.run_gi()
+        self.assertEqual(rc, 0, err)
+        after = self.site_recipe("alpha")
+        self.assertEqual(open(os.path.join(self.card, "recipes/alpha/wine.ini"), "rb").read(), layer)
+        self.assertEqual(after["layer_version"], before["layer_version"])
+        self.assertIsNone(after["layer_problem"])
+        game = after["effective"]["game"]
+        self.assertEqual(game.get("fps_limit"), "30")
+        self.assertEqual(game.get("gone_key"), "1")	# kept: a key of the layer only
+        self.assertEqual(game.get("new"), "1")	# the new base's
+        self.assertNotIn("new", before["effective"]["game"])
+
+    def test_hooks_all_or_none(self):
+        env = dict(self.env)
+        del env["GAME_INSTALL_CARD_RW"]
+        rc, out, err = self.run_gi(env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn("refused", err)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1, warnings="ignore")

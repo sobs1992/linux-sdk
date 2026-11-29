@@ -93,6 +93,22 @@ game-install: games copied onto the games card installed on the board
       /usr/share/doc/user-guide.html) as "Руководство.html" at the card's
       top, renewed when the system's differs (bare_app's USB disk does
       this before the PC sees the card).
+  game-install recipes [--force]
+      the recipe files of the games installed on the card (wine.ini and
+      game.ini of their overlays, cover.png) made the system's, the card's
+      mark /games/.recipes then the system's (scripts/cardrecipes.py,
+      docs/update-tools-plan.md; /usr/sbin/card-recipes runs it at the
+      start and after the USB disk). Without --force nothing is read when
+      the mark is the system's already. Refused while a game runs, while
+      the card is a USB disk, for /games of joined partitions. Lines:
+        changed FOLDER   its recipe files written (old ones in
+                         /data/sdk-backup/recipes/<date>/)
+        done current|N   the mark was the system's | N games changed
+        fail CODE ARG    game (ARG the game running), usb-disk, joined,
+                         card, error (ARG the message; the mark not
+                         written, the next start tries again)
+      Holds the lock of an install; bare_app is told (FIFO "reload") when
+      it runs and a file changed.
 The card is read-only: /usr/sbin/card-rw makes it writable while this
 writes (begin/end: one count of all the card's writers, read-only after
 the last one).
@@ -101,7 +117,9 @@ GAME_INSTALL_REDIST name other directories than /games, /data, the recipes
 and /usr/share/game-redist, GAME_INSTALL_LOCK another lock file,
 GAME_INSTALL_CARD_RW another card-rw, GAME_INSTALL_GUIDE another user guide
 (tests): all of them or none (one set and not all is refused, never the
-device's own place for the rest).
+device's own place for the rest). In a test GAME_INSTALL_RUN (for /run:
+bare_app's state, the USB disk's mark) and GAME_INSTALL_CTL (bare_app's
+FIFO) are none unless named.
 """
 import atexit
 import fcntl
@@ -114,6 +132,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HOOKS = ("GAME_INSTALL_GAMES", "GAME_INSTALL_DATA", "GAME_INSTALL_RECIPES", "GAME_INSTALL_REDIST",
          "GAME_INSTALL_LOCK", "GAME_INSTALL_CARD_RW", "GAME_INSTALL_GUIDE")
@@ -143,6 +162,11 @@ SYSTEM_REDIST = os.environ.get("GAME_INSTALL_REDIST", "/usr/share/game-redist")
 UNPACK = ".unpack-"	# an installer unpacked in the install folder: .unpack-<name>
 LOCK = os.environ.get("GAME_INSTALL_LOCK", "/run/game-install.lock")
 CARD_RW = os.environ.get("GAME_INSTALL_CARD_RW", "/usr/sbin/card-rw")
+# where bare_app says what runs (/run/bare_app), the USB disk's mark
+# (/run/usb-disk), bare_app's FIFO: in a test none unless named
+RUN = os.environ.get("GAME_INSTALL_RUN") or (None if TEST else "/run")
+CTL = os.environ.get("GAME_INSTALL_CTL") or (None if TEST else "/tmp/bare_app.ctl")
+STATE_STALE = 3		# s: bare_app's state.json older than this says nothing
 STEPS = ("find", "unpack", "files", "extras", "cover", "prepare", "data", "finish")
 # programs of a game that are not the game
 NOT_GAME = re.compile(r"(unins|setup|install|config|dxsetup|directx|vcredist|vc_redist|dotnet|"
@@ -1309,6 +1333,125 @@ def recipe_info(d):
             say("need\t%s" % v)
 
 
+# ---- the card's recipe files as the system's (cardrecipes.py) ------------------
+
+GAME_PROCS = re.compile(r"^(bare_app_wine|bare_app_doom|wine.*|.*\.exe|xash3d|vcmiclient|"
+                        r"rbdoom.*|iortcw.*|ioquake.*|chocolate-doom|Sam.*|ssam.*)$")
+
+
+def game_running():
+    """the folder (or the process) of a game running now, None: none"""
+    if not RUN:
+        return None
+    st = os.path.join(RUN, "bare_app", "state.json")
+    try:
+        if time.time() - os.stat(st).st_mtime <= STATE_STALE:
+            r = json.load(open(st, encoding="utf-8")).get("running")
+            if r:
+                return str(r)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        r = json.load(open(os.path.join(RUN, "bare_app", "games.json"), encoding="utf-8")).get("running")
+        if isinstance(r, dict) and r.get("folder"):
+            return r["folder"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if TEST:
+        return None	# the PC's processes are not a game of the card
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                c = open("/proc/%s/comm" % p).read().strip()
+            except OSError:
+                continue
+            if GAME_PROCS.match(c):
+                return c
+    return None
+
+
+def joined_card():
+    """/games a tmpfs of links into more partitions (games-mount)"""
+    if TEST:
+        return False
+    try:
+        for line in open("/proc/mounts"):
+            f = line.split()
+            if len(f) > 2 and f[1] == GAMES:
+                kind = f[2]
+        return kind == "tmpfs"
+    except (OSError, UnboundLocalError):
+        return False
+
+
+def tell_bare_app(line):
+    """a line to bare_app's FIFO if it reads it (not at the start, before it)"""
+    if not CTL:
+        return False
+    try:
+        fd = os.open(CTL, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        os.write(fd, (line + "\n").encode())
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def card_recipes(force):
+    import cardrecipes
+    if not card_present():
+        die("no games card", "card", "")
+    if RUN and os.path.exists(os.path.join(RUN, "usb-disk")):
+        die("the card is a USB disk of a computer", "usb-disk", "")
+    if joined_card():
+        die("/games joins more partitions: not written", "joined", "")
+    g = game_running()
+    if g:
+        die("a game runs: %s" % g, "game", g)
+    if not force and cardrecipes.up_to_date(GAMES, ROOT):
+        say("done current")
+        return
+    lock()
+    began = []
+
+    def begin():
+        r = subprocess.run([CARD_RW, "begin", str(os.getpid())], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE)
+        if r.returncode:
+            log("game-install: %s" % r.stderr.decode("utf-8", "replace").strip())
+            return False
+        began.append(1)
+        return True
+
+    def end():
+        if began:
+            began.pop()
+            card_rw(False)
+    trace = os.environ.get("GAME_INSTALL_TRACE") if TEST else None
+
+    def step(*what):
+        """a test's look at the steps (and a pause to stop this one there)"""
+        if trace:
+            with open(trace, "a") as f:
+                f.write(" ".join(what) + "\n")
+            time.sleep(float(os.environ.get("GAME_INSTALL_TRACE_PAUSE") or 0))
+    try:
+        res = cardrecipes.refresh(GAMES, DATA, ROOT, begin, end, force=force, log=log, step=step)
+    except (RecipeError, OSError, ValueError) as e:
+        die("recipes: %s" % e)
+    for d in res["changed"]:
+        say("changed %s" % d)
+    if res["changed"] and tell_bare_app("reload"):
+        log("bare_app told: reload")
+    if res["errors"]:
+        die("; ".join(res["errors"]))
+    say("done %s" % ("current" if res["state"] == "current" else len(res["changed"])))
+
+
 def main():
     # stopped (SIGTERM, SIGHUP): the finally blocks still run (card-rw end)
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -1348,11 +1491,14 @@ def main():
     if a[:1] == ["recipe"] and len(a) == 2:
         recipe_info(a[1])
         return
+    if a[:1] == ["recipes"] and a[1:] in ([], ["--force"]):
+        card_recipes(a[1:] == ["--force"])
+        return
     if a == ["prepare-card"]:
         prepare_card()
         return
     die("usage: game-install scan [DIR] | install PATH [--replace] [--exe EXE --title TITLE] | "
-        "remove PATH | heal FOLDER dll|writable ARG | recipe DIR | prepare-card")
+        "remove PATH | heal FOLDER dll|writable ARG | recipe DIR | recipes [--force] | prepare-card")
 
 
 if __name__ == "__main__":

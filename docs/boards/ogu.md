@@ -245,6 +245,14 @@ U-Boot его пропустит. В bare_app: Настройки → Систе
    файлы `/etc/system-keep` — с тем, что было;
 6. удаляет свои прежние пакеты (список `/data/updates/.unit-update`; чужие не трогает).
 
+**Рецепты карты вместе с системой** (`docs/update-tools-plan.md`): прошивка несёт набор файлов
+рецептов игр — `wine.ini`/`game.ini` из корня оверлеев и обложки, сделанные на ПК при сборке
+(`/usr/share/game-recipes/card/`: `recipes.list`, `id`, `covers/`; `scripts/cardrecipes.py` из
+`post-build.sh`, кэш `output/ogu/card-covers`). `S89recipes` перед bare_app и `usb-disk stop`
+зовут `card-recipes`: отметка карты `/games/.recipes` = `id` прошивки — выход сразу; иначе
+`game-install recipes` пишет отличающиеся файлы узнанных игр (через `card-rw`, старые в
+`/data/sdk-backup/recipes/<дата>/`), затем отметку. Журнал `/var/log/card-recipes.log`.
+
 Время шагов печатается, в конце строка на приставку (`OK …`/`FAIL: …`). Тесты без приставки:
 `scripts/test-unit-update.py`.
 

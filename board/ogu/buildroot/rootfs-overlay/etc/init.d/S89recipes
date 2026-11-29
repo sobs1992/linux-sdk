@@ -1,0 +1,19 @@
+#!/bin/sh
+#
+# The games card's recipe files as this system's (/usr/sbin/card-recipes),
+# before bare_app starts (S90): after an update or with another device's card
+# it reads the new ones at its start. A card whose mark is this system's costs
+# one line read.
+
+case "$1" in
+start)
+	card-recipes
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+	;;
+esac
+exit 0

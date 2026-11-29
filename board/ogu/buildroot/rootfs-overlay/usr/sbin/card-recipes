@@ -1,0 +1,53 @@
+#!/bin/sh
+# card-recipes: the recipe files of the games on the card (wine.ini, game.ini,
+# cover.png) made the system's when the card's mark /games/.recipes is not the
+# system's id (/usr/share/game-recipes/card/id): after a system update, a card
+# from another device (docs/update-tools-plan.md). The compare is one line,
+# no Python: a card that is the system's already is not opened for writing.
+# Then game-install recipes does it; a failure is told once by bare_app's
+# notification (FIFO "note"), now or when bare_app is up (at the start).
+# /etc/init.d/S89recipes (before bare_app) and usb-disk stop run this.
+#
+#   card-recipes          as said; exit 0 current or done, 1 failed
+#   card-recipes --force  every game looked at, whatever the mark
+
+ID=/usr/share/game-recipes/card/id
+MARK=/games/.recipes
+LOG=/var/log/card-recipes.log
+CTL=/tmp/bare_app.ctl
+
+[ -r $ID ] || exit 0
+if [ "$1" != --force ]; then
+	read -r want < $ID
+	have=
+	[ -r $MARK ] && read -r _ have < $MARK
+	[ "$have" = "$want" ] && exit 0
+fi
+mountpoint -q /games || exit 0
+
+[ -f $LOG ] && [ "$(wc -c < $LOG)" -gt 65536 ] && mv -f $LOG $LOG.1
+t0=$(cut -d' ' -f1 /proc/uptime)
+out=$(game-install recipes "$@" 2>>$LOG)
+rc=$?
+{
+	echo "$(date '+%Y-%m-%d %H:%M:%S') up $t0 s: rc $rc in $(awk -v a="$t0" '{ printf "%.1f", $1 - a }' /proc/uptime) s"
+	echo "$out"
+} >> $LOG
+logger -t card-recipes "rc $rc: $(echo "$out" | tr '\n' ' ')" 2>/dev/null
+[ $rc -eq 0 ] && exit 0
+case $out in
+*"fail game "*|*"fail usb-disk"*|*"fail busy"*) exit 1 ;;	# the next start tries again: no note
+esac
+# one note, when bare_app reads its FIFO (at the start it is not up yet)
+(
+	i=0
+	while [ $i -lt 90 ]; do
+		[ -p $CTL ] && pidof bare_app > /dev/null && break
+		sleep 1
+		i=$((i + 1))
+	done
+	sleep 2
+	[ -p $CTL ] && printf 'note warn %s\n' \
+		"Настройки игр на карте не обновлены: повтор при следующем запуске (журнал /var/log/card-recipes.log)" > $CTL
+) > /dev/null 2>&1 < /dev/null &
+exit 1
