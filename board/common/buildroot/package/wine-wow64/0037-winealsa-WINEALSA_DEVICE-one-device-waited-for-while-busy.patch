@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Mon, 30 Nov 2026 00:30:00 +0100
+Subject: [PATCH] winealsa: WINEALSA_DEVICE, one device, waited for while busy.
+
+winealsa lists "default" only if it opens at that moment, then every
+card's devices that open. On the GO Ultra bare_app plays a volume step's
+click and keeps the device open for a second: Syberia started within it
+(the step 2 s after the launch, 3 of 10 starts) found "default" and
+plughw:0,0 busy and took the next card that opened, the ALSA loopback,
+which nobody listens to while bare_app's route is off: no sound until
+the game was started again.
+
+With WINEALSA_DEVICE set (bare_app sets "default") that device is the
+only one listed, whether it opens now or not, and opening it waits up to
+3 s while it is busy (EBUSY) instead of failing. Without the variable
+nothing changes.
+---
+--- a/dlls/winealsa.drv/alsa.c
++++ b/dlls/winealsa.drv/alsa.c
+@@ -513,6 +513,25 @@
+     endpoints_info.num = endpoints_info.size = 0;
+     endpoints_info.endpoints = NULL;
+ 
++    /* WINEALSA_DEVICE: the one device to play to (bare_app's games:
++     * "default", where it sends their sound), listed whether it opens
++     * now or not: a device busy at this moment (bare_app's interface
++     * sound, a second) made the game take the next card that opened, the
++     * ALSA loopback, which nobody listened to. Opening it waits for it
++     * (alsa_open_device()) */
++    if(params->flow == eRender && getenv("WINEALSA_DEVICE") && *getenv("WINEALSA_DEVICE"))
++    {
++        const char *dev = getenv("WINEALSA_DEVICE");
++        WCHAR *name = malloc((strlen(dev) + 1) * sizeof(WCHAR));
++        unsigned int k;
++
++        for(k = 0; dev[k]; k++) name[k] = (unsigned char)dev[k];
++        name[k] = 0;
++        endpoints_add(&endpoints_info, construct_device_id(params->flow, name, NULL), strdup(dev));
++        free(name);
++        goto listed;
++    }
++
+     if(alsa_try_open("default", params->flow))
+         endpoints_add(&endpoints_info, construct_device_id(params->flow, defaultW, NULL), strdup("default"));
+ 
+@@ -541,6 +560,8 @@
+     if(err != 0)
+         WARN("Got a failure during card enumeration: %d (%s)\n", err, snd_strerror(err));
+ 
++listed:
++
+     offset = needed = endpoints_info.num * sizeof(*params->endpoints);
+     endpoint = params->endpoints;
+ 
+@@ -610,6 +631,21 @@
+         return E_UNEXPECTED;
+ 
+     err = snd_pcm_open(pcm_handle, alsa_name, pcm_stream, SND_PCM_NONBLOCK);
++    /* the one device of WINEALSA_DEVICE busy for a moment: waited for, up
++     * to 3 s, rather than no sound at all */
++    if(err == -EBUSY && flow == eRender && getenv("WINEALSA_DEVICE") &&
++       !strcmp(getenv("WINEALSA_DEVICE"), alsa_name)){
++        int tries;
++
++        for(tries = 0; err == -EBUSY && tries < 60; tries++){
++            usleep(50000);
++            err = snd_pcm_open(pcm_handle, alsa_name, pcm_stream, SND_PCM_NONBLOCK);
++        }
++        if(err < 0)
++            ERR("\"%s\" still busy after 3 s\n", alsa_name);
++        else
++            WARN("\"%s\" was busy, opened after %d tries\n", alsa_name, tries);
++    }
+     if(err < 0){
+         WARN("Unable to open PCM \"%s\": %d (%s)\n", alsa_name, err, snd_strerror(err));
+         switch(err){
