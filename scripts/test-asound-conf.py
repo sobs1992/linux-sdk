@@ -8,9 +8,11 @@ system's configuration used but alsa-lib's base file:
 
   1. the file parses; "default" is a plug over "speaker";
   2. "speaker" expands, with ALSA_CARD / ALSA_PCM_DEVICE set (0/0, 1/0,
-     2/3) and without them (0/0), into plug -> route -> hw of that card
-     and device, the route's table the gain on both channels and nothing
-     across them;
+     2/3) and without them (0/0), into plug -> route -> dmix -> hw of that
+     card and device, the route's table the gain on both channels and
+     nothing across them; the dmix as the games had the device before it
+     (S32_LE, 48000 Hz, periods of 480 frames, 1920 in all), its ipc_key
+     not the loopback's dmix's (alsa-lib's defaults.pcm.ipc_key), root's;
   3. that gain is under 1 and equal to bare_app's AUDIO_HEADROOM, which
      ogu.c gives its interface sounds' device and game_pcm_gain;
   4. --mutate: a copy of asound.conf with the table at 1.0 must fail 3.
@@ -129,13 +131,24 @@ def run(conf_text, label):
             os.environ.pop(k, None)
         os.environ.update(env)
         s = a.define("speaker")
-        chain = s and (a.get(s, "type"), a.get(s, "slave.pcm.type"), a.get(s, "slave.pcm.slave.pcm.type"),
-                       a.get(s, "slave.pcm.slave.pcm.card"), a.get(s, "slave.pcm.slave.pcm.device"))
-        card = chain and chain[3]
+        dm = "slave.pcm.slave.pcm"
+        chain = s and (a.get(s, "type"), a.get(s, "slave.pcm.type"), a.get(s, dm + ".type"),
+                       a.get(s, dm + ".slave.pcm.type"),
+                       a.get(s, dm + ".slave.pcm.card"), a.get(s, dm + ".slave.pcm.device"))
+        card = chain and chain[4]
         card = int(card) if isinstance(card, (int, str)) and str(card).isdigit() else card
-        check("%s: speaker with %s: plug -> route -> hw %s" % (label, env or "no ALSA_CARD", want),
-              chain is not None and chain[:3] == ("plug", "route", "hw") and (card, chain[4]) == want,
+        check("%s: speaker with %s: plug -> route -> dmix -> hw %s" % (label, env or "no ALSA_CARD", want),
+              chain is not None and chain[:4] == ("plug", "route", "dmix", "hw") and (card, chain[5]) == want,
               str(chain))
+        if s:
+            dmix = tuple(a.get(s, dm + k) for k in (".slave.format", ".slave.rate", ".slave.channels",
+                                                     ".slave.period_size", ".slave.buffer_size"))
+            check("%s: speaker %s: the dmix at S32_LE, 48000 Hz, 2 channels, 480/1920 frames" % (label, want),
+                  dmix == ("S32_LE", 48000, 2, 480, 1920), str(dmix))
+            key, perm = a.get(s, dm + ".ipc_key"), a.get(s, dm + ".ipc_perm")
+            loop_key = a.get(a.top(), "defaults.pcm.ipc_key")
+            check("%s: speaker %s: its own ipc_key (not the loopback dmix's %s), root's" % (label, want, loop_key),
+                  isinstance(key, int) and key != loop_key and perm in (384, "0600"), str((key, perm)))
         if s:
             t00, t11 = a.get(s, "slave.pcm.ttable.0.0"), a.get(s, "slave.pcm.ttable.1.1")
             cross = a.get(s, "slave.pcm.ttable.0.1"), a.get(s, "slave.pcm.ttable.1.0")
@@ -145,7 +158,8 @@ def run(conf_text, label):
         # the explicit form bare_app gives SDL games: speaker:CARD=c,DEV=d
         e = a.define("speaker:CARD=%d,DEV=%d" % want)
         check("%s: speaker:CARD=%d,DEV=%d names that device" % ((label,) + want),
-              e is not None and (str(a.get(e, "slave.pcm.slave.pcm.card")), a.get(e, "slave.pcm.slave.pcm.device"))
+              e is not None and (str(a.get(e, "slave.pcm.slave.pcm.slave.pcm.card")),
+                                 a.get(e, "slave.pcm.slave.pcm.slave.pcm.device"))
               == (str(want[0]), want[1]))
     g, uses = headroom_c()
     alsa_gain = gains[0][0] if gains and isinstance(gains[0][0], float) else None

@@ -15,6 +15,10 @@ With WINEALSA_DEVICE set (bare_app sets "default") that device is the
 only one listed, whether it opens now or not, and opening it waits up to
 3 s while it is busy (EBUSY) instead of failing. Without the variable
 nothing changes.
+
+The wait is once in a process: a game that opens the device again
+while it holds it (Swashbucklers' intro video beside its own sound, 20
+opens, when the GO Ultra's "default" had no mixer) waited 3 s at each.
 ---
 --- a/dlls/winealsa.drv/alsa.c
 +++ b/dlls/winealsa.drv/alsa.c
@@ -53,14 +57,26 @@ nothing changes.
      offset = needed = endpoints_info.num * sizeof(*params->endpoints);
      endpoint = params->endpoints;
  
-@@ -610,6 +631,21 @@
+@@ -596,6 +617,8 @@
+     return ret;
+ }
+ 
++static int busy_waited;    /* WINEALSA_DEVICE waited for once in this process */
++
+ static HRESULT alsa_open_device(const char *alsa_name, EDataFlow flow, snd_pcm_t **pcm_handle,
+                                 snd_pcm_hw_params_t **hw_params)
+ {
+@@ -610,6 +633,24 @@
          return E_UNEXPECTED;
  
      err = snd_pcm_open(pcm_handle, alsa_name, pcm_stream, SND_PCM_NONBLOCK);
 +    /* the one device of WINEALSA_DEVICE busy for a moment: waited for, up
-+     * to 3 s, rather than no sound at all */
++     * to 3 s, rather than no sound at all; once in a process (a game that
++     * opens it again while it holds it: the device without a mixer, its
++     * Swashbucklers' intro video, waited 3 s at each of 20 opens) */
 +    if(err == -EBUSY && flow == eRender && getenv("WINEALSA_DEVICE") &&
-+       !strcmp(getenv("WINEALSA_DEVICE"), alsa_name)){
++       !strcmp(getenv("WINEALSA_DEVICE"), alsa_name) &&
++       !__atomic_exchange_n(&busy_waited, 1, __ATOMIC_SEQ_CST)){
 +        int tries;
 +
 +        for(tries = 0; err == -EBUSY && tries < 60; tries++){
