@@ -42,3 +42,15 @@ Russian edition «Головорезы: Корсары XIX века» as install
   pointer). Not checked: a sea battle (no save at sea on OGU2). ogu-ctl's
   wfmove does not place this pointer in this mode (it ran to the corner):
   test by the stick.
+- **The camera at sea (`edge_back = 16`, 2026-11-30, r18).** The user: in
+  a sea battle "the camera turns and nothing controls it". At sea the game
+  reads the Windows cursor; its aim is drawn inside the middle half of the
+  screen (212..640 x 120..360 at 854x480), and while the cursor is past an
+  edge of that frame the camera turns that way, faster and faster, and the
+  game sets the cursor 7 pixels past that edge every frame (PiratesLib.dll,
+  ICannonAim2D: SetCursorPos). Only a move of more than 7 pixels between
+  two frames brings it back in: a mouse's flick. The right stick moves the
+  cursor ~5 pixels a frame, so it never got back. Measured on OGU1 by a
+  Win32 probe in the game's prefix: the cursor held at 647,263 while the
+  camera turned. bare_app_wine's `edge_back` moves it 16 pixels in at once
+  when the stick no longer pushes that way (let go or pushed back).
