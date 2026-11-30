@@ -105,6 +105,15 @@ quits. Checked on ogu2: aim, fire, reload, crouch, run, F1, F2, the
 menus by D-pad and the choice button. Not checked: the weapons (only the pistol at the
 start), grab, use.
 
+The game draws its own arrow at the mouse in its menus (the mission's
+menu: mission, items, documents). Nothing moves the mouse on the device,
+so it stood in the middle over the documents' text (2026-11-30, the
+user: "the cursor in the inventory stands still"). Everything there goes
+by the D-pad and B, so the mouse is kept in the screen's bottom-right
+corner (`cursor = corner`, bare_app_wine), where the arrow is not seen;
+the main menu's red dot sits in that corner too. `cursor = hidden` was not
+enough: it hides the Windows cursor, and this arrow is the game's.
+
 ## Saves
 
 The game saves at points it offers while playing (no quick save) into
