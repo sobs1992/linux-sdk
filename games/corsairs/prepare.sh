@@ -21,16 +21,6 @@ done
 # main thread is the limit, ~50 fps, not the sea's drawing)
 rm -f "$GAME_DIR/MODULES/Techniques/Weather/RadeonSea.sha"
 
-# The screen's own 854x480 (wine.ini mode): the interface is drawn to the
-# screen's size, its fonts at their own pixels. At the edition's 800x600,
-# shown at 640x480, the text was small and soft (the user, 2026-11-29);
-# here it is 1.25 times as tall and sharp, ~48 fps as at 800x600 (47).
-# The 2D interface is stretched across the 16:9 screen (lot sheet:
-# lab/wip/game-fixes-2026-11-29/corsairs-text/)
-e=$GAME_DIR/engine.ini
-grep -q "^screen_x = 800" "$e" && grep -q "^screen_y = 600" "$e" || { echo "prepare.sh: $e is not 800x600" >&2; exit 1; }
-sed -i -e "s/^screen_x = 800/screen_x = 854/" -e "s/^screen_y = 600/screen_y = 480/" "$e"
-
 # The controls for bare_app's gamepad (wine.ini [keys]), in the game's own
 # settings file (options, written by the game: the player's later changes
 # are kept in its copy on /data). The edition's options had the PC

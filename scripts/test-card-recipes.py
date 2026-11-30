@@ -8,6 +8,7 @@ links to either. Run: python3 scripts/test-card-recipes.py"""
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -582,6 +583,96 @@ class RealManifest(unittest.TestCase):
                 with self.subTest(game=name):
                     self.assertIsNone(self.cr.by_name(g.get("dir", name), self.secs))
         self.assertIsNone(self.cr.by_name("unknown", self.secs))
+
+
+class IniSetOldCard(unittest.TestCase):
+    """a game whose recipe sets lines of its own settings file (wine.ini
+    "ini_set", bare_app_wine): on a card written before, the update writes
+    its wine.ini and nothing else of the game, and the game's file as
+    bare_app_wine gives it agrees with the desktop's mode at once.
+    Pirates of the Caribbean (2026-11-30: 854x480, engine.ini was 800x600
+    by its install). With $TEST_BARE_APP_WINE (a host build of bare_app_wine)
+    also the tree its start makes. Copies in ~/.cache only."""
+
+    OLD_INI = ("name = Корсары\nexe = ENGINE.exe\nmode = 800x600\n"
+               "writable = SAVE options system.log compile.log\n")
+    ENGINE = (b"modules path = modules\r\nfull_screen = 0\r\nscreen_x = 800\r\nscreen_y = 600\r\n"
+              b";screen_x = 1024\r\n;screen_y = 768\r\nscreen_bpp = D3DFMT_X8R8G8B8\r\n[script]\r\n")
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(SDK, "scripts"))
+        import gamerecipe
+        import cardrecipes
+        self.gr, self.cr = gamerecipe, cardrecipes
+        base = os.path.expanduser("~/.cache/claude-r14")
+        os.makedirs(base, exist_ok=True)
+        self.t = tempfile.mkdtemp(prefix="iniset-", dir=base)
+        # the recipes: the real [corsairs] section (no cover: none made from
+        # lab/ here) and its real overlay
+        secs = dict(gamerecipe.read_manifest(os.path.join(SDK, "games", "games.manifest")))
+        g = secs["corsairs"]
+        r = self.root = os.path.join(self.t, "recipes")
+        write(os.path.join(r, "games", "games.manifest"), "[image]\nname = test\n\n[corsairs]\ndetect = %s\n"
+              "overlay = %s\n" % (g["detect"], g["overlay"]))
+        shutil.copytree(os.path.join(SDK, g["overlay"]), os.path.join(r, g["overlay"]))
+        cardrecipes.build(r, r, os.path.join(self.t, "cover-cache"), log=lambda *a: None)
+        # the card as the install before 2026-11-30 left it
+        c = self.card = os.path.join(self.t, "card")
+        for f in gamerecipe.detect_files(g):
+            write(os.path.join(c, "corsairs", f), b"MZ")
+        write(os.path.join(c, "corsairs", "wine.ini"), self.OLD_INI)
+        write(os.path.join(c, "corsairs", "engine.ini"), self.ENGINE)
+        write(os.path.join(c, "corsairs", "options"), "controls=1\n")
+        os.makedirs(os.path.join(c, "corsairs", "SAVE"))
+        self.data = os.path.join(self.t, "data")
+        os.makedirs(self.data)
+
+    def tearDown(self):
+        with open("/proc/mounts") as f:
+            self.assertNotIn(" " + self.t, f.read())
+        shutil.rmtree(self.t)
+
+    @staticmethod
+    def keys(text):
+        out = {}
+        for line in text.splitlines():
+            line = re.sub(r"(^|\s)[;#].*$", "", line).strip()
+            if line.startswith("["):
+                break
+            if "=" in line:
+                k, v = (x.strip() for x in line.split("=", 1))
+                out[k] = v
+        return out
+
+    def test_update_then_start(self):
+        before = snapshot(self.card)
+        res = self.cr.refresh(self.card, self.data, self.root, lambda: True, lambda: None, log=lambda *a: None)
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["changed"], ["corsairs"])
+        after = snapshot(self.card)
+        # the update wrote wine.ini (and the mark) only: engine.ini as it was
+        self.assertEqual({k for k in after if after[k] != before.get(k)}, {"corsairs/wine.ini", ".recipes"})
+        ini = self.keys(open(os.path.join(self.card, "corsairs", "wine.ini"), encoding="utf-8").read())
+        w, h = ini["mode"].split("x")
+        spec = ini.get("ini_set", "").split()
+        self.assertEqual(spec[:1], ["engine.ini"], ini)
+        self.assertEqual(dict(p.split("=") for p in spec[1:]), {"screen_x": w, "screen_y": h})
+        # nothing of the install writes the size any more: the card's copy
+        # stays the edition's, the size only from wine.ini
+        prep = open(os.path.join(SDK, "games", "corsairs", "prepare.sh"), encoding="utf-8").read()
+        self.assertNotRegex(prep, r"screen_[xy]")
+        wine = os.environ.get("TEST_BARE_APP_WINE")
+        if not wine:
+            self.skipTest("no $TEST_BARE_APP_WINE: the tree not made")
+        prefix = os.path.join(self.t, "wine", "prefix")
+        os.makedirs(prefix)
+        r = subprocess.run([wine, "--tree", os.path.join(self.card, "corsairs")], capture_output=True, text=True,
+                           env=dict({k: v for k, v in os.environ.items() if k != "BARE_APP_WINE_INI"},
+                                    WINEPREFIX=prefix))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = open(os.path.join(r.stdout.strip(), "engine.ini"), "rb").read().decode()
+        self.assertIn("\r\nscreen_x = %s\r\nscreen_y = %s\r\n" % (w, h), got)
+        self.assertEqual(snapshot(self.card), after)	# the start writes nothing on the card
 
 
 if __name__ == "__main__":
