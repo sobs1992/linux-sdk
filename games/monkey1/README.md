@@ -31,6 +31,37 @@ installer wrote: `HKLM\Software\Telltale Games\MonkeyIsland10N.exe`,
 `russian` on each start (`reg` lines, bare_app_wine runs Wine's `reg`);
 without it the menus and subtitles are English.
 
+## Russian lines cut short
+
+The user: Russian lines do not play to their end. Measured on OGU2
+(2026-11-30, the sound recorded after alsa-lib's route, chapter 1's
+opening): the engine plays a line as a resource of a chore (the scene's
+timeline) in a block as long as the English recording (`<id>.langres` in
+the chore, its length the English voice's to 0.01 s for 1613 of 1637
+lines of chapter 1) and stops the voice at the block's end, or when a chore
+of one line ends. Buka's recordings are longer than the English ones for
+580 lines of chapter 1 (more than 0.05 s; 192 by more than 0.5 s) and 748
+of chapter 2: those were cut ("Ну хорошо! Погибель ЛеЧака..." 4.43 s,
+heard for 3.58 s; LeChuck's "Хар-хар-ха-а-арр!" on the deck 4.61 s, heard
+for 2.12 s). The game's sound path (FMOD Ex through WASAPI, Wine's
+mmdevapi and winealsa: not DirectSound) plays the shorter lines whole: the
+cut is the edition's, the same on Windows.
+
+`chorefit.py` (each chapter's prepare.sh, at the install) copies every
+chore with such a line into `Pack` (a loose file there comes before the
+archive's, as Buka's voices do), the line's block made as long as the
+Russian recording and 0.1 s: its length, its block's end, its two curves'
+last keys, and the chore's own length when the block now ends after it.
+Nothing else changes; the next line keeps its time, so the end of a longer
+line is heard under it (the mouth, timed to English, stops before the
+voice). Chapter 1: 660 lines in 486 chores (8.3 MB), chapter 2: 801 in
+515. Chapters 3-5: their archives' directories are encrypted (Blowfish),
+not read: left as they are. A card written before gets it only by the
+game's install again, or by hand: `python3 chorefit.py /games/monkeyN/Pack`
+with the card made writable (`card-rw begin` ... `card-rw end`); taken
+back by removing `Pack/*.chore` (chapters 1 and 2 of the edition have
+none there; 3-5 have a few of Buka's).
+
 ## Settings
 
 Each chapter starts at 800x600 and quality 7: its wine.ini has
