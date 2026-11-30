@@ -48,8 +48,14 @@ the sides, undistorted, text as tall as at 854x480 but narrower):
 checked: the F2 screens (closed in the first scene), text at sea.
 The size is in the game's `engine.ini` (`screen_x`, `screen_y`), which the
 card keeps as the edition has it (800x600): wine.ini's `ini_set =
-engine.ini screen_x=854 screen_y=480` makes bare_app_wine give the game a
-copy with these lines on every start, beside `mode = 854x480`. Both come
+engine.ini screen_x=... screen_y=...` makes bare_app_wine give the game a
+copy with these lines on every start, beside `mode = ...`. Both come
 with wine.ini, the file the system's update writes whole on a card written
 before (scripts/cardrecipes.py), so the game's size and the desktop's never
 disagree, on an old card as on a new one.
+
+640x480 since 2026-11-30 evening (the user, after an evening at 854x480:
+"чтобы не было лупы, текст был читаемым и изображение не было растянутым"):
+`mode = 640x480` and `ini_set = engine.ini screen_x=640 screen_y=480`, the
+picture at the screen's own pixels with bars at the sides, the text as tall
+as at 854x480, nothing stretched (52 fps in the first dialogue).
