@@ -182,7 +182,12 @@ def words(text):
         if m:
             if first is None:
                 first = int(m.group(1), 16)
-            ws += [int(w, 16) for w in m.group(2).split()]
+            # a read that failed mid-line leaves gdb's message or the next
+            # echo on it: the words before it only
+            for w in m.group(2).split():
+                if not re.fullmatch(r"0x[0-9a-f]+", w):
+                    break
+                ws.append(int(w, 16))
     return first, ws
 
 
