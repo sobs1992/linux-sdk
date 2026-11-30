@@ -19,3 +19,13 @@ Bink cinematics), the Russian edition 1.0, under Wine on the GO Ultra
   The right stick was the mouse wheel before: three wheel steps did
   nothing in the notebook nor in a scene (2026-11-29, OGU2), so the wheel
   has no button now.
+- X is the magnifier (2026-11-30, the user: the documents' text is too
+  small): pressed, the screen at its own pixels (`zoom = 1.25`, 1.25 times
+  the usual show, 800x480 of the 800x600), around the cursor, following it
+  once it nears the view's edge; pressed again, the usual show. Clicks go
+  where the cursor is, as without it. Off by itself when the game is
+  minimised (F5), its quick menu opens (F6) or the screen goes off.
+  Compared on the hotel's brochure ("Добро пожаловать в Валадилену!") with
+  1.6 and 2 (blended, nearest pixel): the text is read at 1.25 already,
+  sharp, with most of the page in view; 2 is bigger, softer, and needs the
+  page panned: `lab/wip/game-fixes-2026-11-29/zoom/compare-sheet.png`.
