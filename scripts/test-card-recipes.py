@@ -494,5 +494,95 @@ class T(unittest.TestCase):
         self.assertIn("refused", err)
 
 
+class RealManifest(unittest.TestCase):
+    """the SDK's games.manifest: every game's folder on a card known by the
+    recipes' engine, as the card has it after the install (its "detect"
+    files there, none of them one its excludes leave out); one game a
+    folder; Doom's folder (nothing of the game: the firmware has it) by its
+    name, and only by the card's recipes. Folders made in ~/.cache, never
+    the card nor lab/"""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(SDK, "scripts"))
+        import gamerecipe
+        import cardrecipes
+        cls.gr, cls.cr = gamerecipe, cardrecipes
+        cls.secs = [(n, g) for n, g in gamerecipe.read_manifest(os.path.join(SDK, "games", "games.manifest"))
+                    if n != "image"]
+
+    def setUp(self):
+        base = os.path.expanduser("~/.cache/claude-r11")
+        os.makedirs(base, exist_ok=True)
+        self.t = tempfile.mkdtemp(prefix="manifest-", dir=base)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def folder(self, name, g):
+        """a game's folder as the install leaves it: its detect files (a
+        name without a dot as a directory with a file in it)"""
+        d = os.path.join(self.t, name)
+        for f in self.gr.detect_files(g):
+            p = os.path.join(d, f)
+            if "." in os.path.basename(f):
+                write(p, "x")
+            else:
+                write(os.path.join(p, "x.bin"), "x")
+        return d
+
+    def test_detect_kept_by_the_install(self):
+        """no detect file is one the section's own excludes leave out (the
+        install would remove what tells the game: daemonica's GameRus.exe,
+        doom3's Doom3BFG.exe before 2026-11-30)"""
+        for name, g in self.secs:
+            excl = [e.strip() for e in g.get("exclude", [])] if isinstance(g.get("exclude"), list) else \
+                [e.strip() for e in g.get("exclude", "").split("\n") if e.strip()]
+            for f in self.gr.detect_files(g):
+                with self.subTest(game=name, file=f):
+                    self.assertFalse(self.gr.excluded(f, os.path.basename(f), excl))
+
+    def test_every_game_known_once(self):
+        """each section with "detect" or "gog" is known in its folder, as
+        that section only (a section whose detect holds another's whole,
+        Neighbours 2 over 1, wins by having more)"""
+        known = 0
+        for name, g in self.secs:
+            if not self.gr.detect_files(g):
+                continue
+            d = self.folder(name, g)
+            with self.subTest(game=name):
+                hit = self.gr.recipe_of(d, self.secs)
+                self.assertIsNotNone(hit)
+                self.assertEqual(hit[0], name)
+                full = [n for n, h in self.secs if self.gr.detect_files(h) and
+                        all(os.path.exists(os.path.join(d, f)) for f in self.gr.detect_files(h))]
+                for other in full:
+                    if other != name:	# only a section whose files are a part of this one's
+                        self.assertTrue(set(self.gr.detect_files(dict(self.secs)[other])) <
+                                        set(self.gr.detect_files(g)), (name, other))
+                known += 1
+        self.assertGreaterEqual(known, 28)
+
+    def test_the_four(self):
+        """the four the card's recipes did not know (docs/update-tools-plan.md)"""
+        for name in ("daemonica", "doom3", "ut2004"):
+            g = dict(self.secs)[name]
+            d = self.folder(name, g)
+            with self.subTest(game=name):
+                self.assertEqual(self.gr.recipe_of(d, self.secs)[0], name)
+        # Doom: the card's folder holds the cover alone
+        d = os.path.join(self.t, "doom")
+        write(os.path.join(d, "cover.png"), "png")
+        self.assertIsNone(self.gr.recipe_of(d, self.secs))	# the install: never by a name
+        self.assertEqual(self.cr.by_name("doom", self.secs)[0], "doom")
+        # by name only a game with nothing to know it by
+        for name, g in self.secs:
+            if self.gr.detect_files(g) or g.get("gog"):
+                with self.subTest(game=name):
+                    self.assertIsNone(self.cr.by_name(g.get("dir", name), self.secs))
+        self.assertIsNone(self.cr.by_name("unknown", self.secs))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1, warnings="ignore")

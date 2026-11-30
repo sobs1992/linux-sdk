@@ -18,7 +18,10 @@ On the PC, at the firmware's build (board/ogu/buildroot/post-build.sh):
 On the board (game-install recipes):
   refresh(...)              every game of the card the recipes know (its
                             folder's name the section's dir, recognised by
-                            recipe_of()): a recipe file other than the
+                            recipe_of(); a section with nothing of its
+                            game on the card, "install = none" without
+                            "detect" or "gog" (Doom), by the folder's name
+                            alone): a recipe file other than the
                             system's written anew (the old one kept on
                             /data), then the card's mark /games/.recipes
 """
@@ -243,6 +246,19 @@ def write_file(src, dst):
     fsync_dir(d)
 
 
+def by_name(d, sections):
+    """(name, keys) of the section whose directory d is, when the card holds
+    nothing of its game to know it by: "install = none" (the game is in the
+    firmware: Doom's doom1.wad) and no "detect" or "gog"; None otherwise.
+    Only here: the games' install (gamerecipe.recipe_of) never takes a
+    folder by its name"""
+    for name, g in sections:
+        if g.get("dir", name) == d and g.get("install") == "none" and \
+                not gamerecipe.detect_files(g) and not g.get("gog"):
+            return name, g
+    return None
+
+
 def plan(games, root, fw, mark_covers, sections, log):
     """[(dir, [entries to write], [leftover temp files])], {dir: sig} of the
     covers as the card has them then"""
@@ -257,7 +273,7 @@ def plan(games, root, fw, mark_covers, sections, log):
         p = os.path.join(games, d)
         if os.path.islink(p) or not os.path.isdir(p):
             continue
-        hit = gamerecipe.recipe_of(p, sections)
+        hit = gamerecipe.recipe_of(p, sections) or by_name(d, sections)
         if not hit or hit[1].get("dir", hit[0]) != d:
             continue
         entries = [e for e in fw[d] if e["section"] == hit[0]]

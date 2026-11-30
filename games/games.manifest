@@ -116,7 +116,10 @@ cover_back = lab/games/HoMM3_HotA/game_info/data/Data/H3bitmap.lod:GamSelBk.pcx
 
 [doom]
 ; Doom: the firmware has doom1.wad (bare-app.DOOM_WAD=y); /games/doom gets
-; only the cover, its title screen (an IWAD put here would be played)
+; only the cover, its title screen (an IWAD put here would be played).
+; Nothing of the game on the card to know it by: the card's recipes know
+; /games/doom by its name (scripts/cardrecipes.py, install = none without
+; detect), the games' install never
 install = none
 cover = output/ogu/buildroot/target/usr/share/games/doom/doom1.wad:TITLEPIC
 cover_crop = fit
@@ -145,7 +148,9 @@ cover_alt = game:Support/Images/PiratesLogo.gif
 cover_alt_crop = fit
 
 [daemonica]
-detect = GameRus.exe | res_levels.wrs
+; the game's program and data, both kept by the install (GameRus.exe, the
+; Russian files' installer, is left out: a card copy has not it)
+detect = Daemonica.exe | res_levels.wrs
 ; Daemonica (2006, Russian edition), Wine. Left out: the installer's
 ; leftovers and GameRus.exe (283 MB: the Russian files, already unpacked).
 ; The engine wants OpenAL from Windows' SysWOW64 next to it, its text the
@@ -169,7 +174,8 @@ cover = lab/games/Daemonica/Bitmaps/Externals/MMenubcg.png
 cover_crop = center
 
 [doom3]
-detect = Doom3BFG.exe | base
+; the BFG edition's packed data, kept by the install (its *.exe are left out)
+detect = base/_common.resources | base/_ordered.resources
 gog = 1135892318
 ; DOOM 3 BFG Edition (GOG), RBDOOM-3-BFG (bare-app.DOOM3=y): base/ only,
 ; without the multiplayer maps (about 0.6 GB). All three campaigns are
@@ -320,6 +326,8 @@ run = games/pop/prepare.sh
 env = POP_RUS=${installers}/Prince of Persia - The Sands of Time/pop1_rus_full.exe
 
 [ut2004]
+; its game.ini's own "needs": the Linux build's program and settings
+detect = System/ut2004-bin | System/Default.ini
 ; Unreal Tournament 2004 as the DVD's own Linux installer (linux-installer.sh)
 ; leaves it: English, version 3186, the x86_64 System/ut2004-bin, the CD key
 ; of the copy in System/cdkey (~5.3 GB); run by Box64 (bare-app.UT2004=y).
