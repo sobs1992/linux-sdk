@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Sobs <antohasobne@gmail.com>
 Date: Sun, 29 Nov 2026 22:10:00 +0100
-Subject: [PATCH] dsound: the limiter's ceiling 3 dB under full scale, its
- ramp and release slower; settings and a dump of the mix.
+Subject: [PATCH] dsound: the limiter's ramp and release slower; its ceiling,
+ ramp and release as settings; a dump of the mix.
 
 Heard on the GO Ultra's speaker as clipping in loud moments, at any
 volume: Syberia's dialogues and bell, Corsairs' video after leaving
@@ -12,23 +12,21 @@ what reaches the DAC by alsa-lib's file plugin): the mix is clean (no
 sample cut, no inter-sample peak over full scale, the 16-point resampler
 flat with THD+N -50 dB at 10 kHz), its dialogue peaks at 1.0 and the old
 limiter took at most 0.7 dB off (1 % of the frames): the DAC got peaks
-at -0.2 dBFS, nothing for the limiter to fix. What distorts is past the
-digital side (the codec or its amplifier on peaks near full scale, its
-volume after that stage: the user heard it at a low volume too), and
-NFS Underground, played 6 dB lower (MixGain -6), was heard clean.
+at -0.2 dBFS. What distorts is the board's codec on input near full
+scale (the user heard it at a low volume too; with the ceiling at -3 dB
+the distortion was gone, at -0.2 it was back): the board keeps 3 dB of
+headroom for every program after the mix (its /etc/asound.conf), so the
+ceiling stays -0.2 dB by default.
 
-So the mix is kept 3 dB under full scale ("LimitCeiling", dB, default -3;
--0.2 as before): material under the ceiling passes bit for bit, a louder
-peak is taken down by a ramp over the 192 frames before it (4 ms; the
-output lags by as many, was 64 = 1.3 ms) and the gain comes back over
-0.3 s (was 0.1): a slower gain, no faster than 0.5 % a frame. On the
-hotel scene 10 % of the frames are under 1, the least gain -3.5 dB.
-"LimitAhead" (frames, at most 256) and "LimitRelease" (seconds) set the
-other two, all three from HKCU\Software\Wine\DirectSound or the game's
-AppDefaults; WINEDSOUND_LIMIT_CEILING (dB) overrides the ceiling for one
-game from its environment. WINEDSOUND_DUMP names a file (a Windows path)
-the mix is appended to as it comes to the limiter (floats, the device's
-channels and rate), for measurements; off without it.
+A louder peak is now taken down by a ramp over the 192 frames before it
+(4 ms; the output lags by as many, was 64 = 1.3 ms) and the gain comes
+back over 0.3 s (was 0.1): no faster than 0.5 % a frame. "LimitCeiling"
+(dB, default -0.2), "LimitAhead" (frames, at most 256) and "LimitRelease"
+(seconds) set the three, from HKCU\Software\Wine\DirectSound or the
+game's AppDefaults; WINEDSOUND_LIMIT_CEILING (dB) overrides the ceiling
+for one game from its environment. WINEDSOUND_DUMP names a file (a
+Windows path) the mix is appended to as it comes to the limiter (floats,
+the device's channels and rate), for measurements; off without it.
 ---
 --- a/dlls/dsound/dsound.c
 +++ b/dlls/dsound/dsound.c
@@ -47,7 +45,7 @@ channels and rate), for measurements; off without it.
  int ds_hel_buflen = 32768 * 2;
  enum ds_resampler ds_resampler = DS_RESAMPLER_SINC;
  float ds_mix_gain = 1.0f;
-+float ds_limit_ceiling = 0.708f;	/* -3 dBFS */
++float ds_limit_ceiling = 0.977f;	/* -0.2 dBFS: the board keeps the headroom (2026-11-30) */
 +float ds_limit_release = 0.3f;
 +UINT ds_limit_ahead = 192;		/* 4 ms at 48 kHz */
 +char ds_mix_dump[MAX_PATH];
@@ -59,7 +57,7 @@ channels and rate), for measurements; off without it.
      }
  
 +    /* "LimitCeiling": the most the mix may reach, in dB under full scale
-+     * (-3: 0.71; -0.2 as before 2026-11-29); "LimitRelease": the seconds the
++     * (-0.2 by default; -3: 0.71); "LimitRelease": the seconds the
 +     * limiter's gain takes back towards 1; "LimitAhead": its look-ahead,
 +     * frames (the ramp down to a peak, and the delay) */
 +    if (!get_config_key( hkey, appkey, "LimitCeiling", buffer, MAX_PATH ))
@@ -179,11 +177,11 @@ channels and rate), for measurements; off without it.
 + * ceiling the gain stays 1: the mix passes as it is, only later.
 + * ds_mix_gain ("MixGain") scales the mix first.
 + *
-+ * The ceiling is under full scale (LimitCeiling, -3 dB) and the ramp and
-+ * the release are slower (4 ms, 0.3 s) since 2026-11-29: Syberia's
-+ * dialogues, its bell, Corsairs' videos, Swashbucklers' talk sat with
-+ * their peaks at -0.2 dBFS; heard on the GO Ultra as clipping on loud
-+ * moments at any volume.
++ * The ramp and the release are slower (4 ms, 0.3 s) since 2026-11-29; the
++ * ceiling stays just under full scale (LimitCeiling, -0.2 dB): the GO
++ * Ultra's codec distorts near full scale (Syberia's dialogues, its bell,
++ * Corsairs' videos), and the board keeps 3 dB of headroom for every
++ * program after the mix (its /etc/asound.conf), not this.
   */
 -#define LIMIT_CEILING 0.977f	/* -0.2 dBFS */
 -#define LIMIT_RELEASE_S 0.1f

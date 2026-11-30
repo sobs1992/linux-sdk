@@ -12,8 +12,9 @@ WINE_DSOUND_DIR: the dsound directory of a Wine tree with the patches
 applied (Buildroot's build/wine-wow64-*/dlls/dsound after the patch step);
 nothing is written there. Without it the test refuses to run.
 
-Checks (the limiter's defaults: ceiling -3 dBFS, look-ahead 192 frames,
-release 0.3 s; and the old ones, -0.2 dBFS / 64 / 0.1 s, as a key sets them):
+Checks (the limiter's defaults: ceiling -0.2 dBFS, look-ahead 192 frames,
+release 0.3 s; the old ones, -0.2 dBFS / 64 / 0.1 s, and a ceiling of -3 dB,
+as keys set them):
   1. quiet material (peaks under the ceiling: music-like noise, sines,
      silence) comes out bit for bit, only later by the look-ahead;
   2. a mix far over full scale (a sine 4x full scale, bursts, a mix of a
@@ -86,7 +87,8 @@ int main(int argc, char **argv)
 """
 
 OLD = ("-0.2", "64", "0.1")	# before 2026-11-29 (patch 0031)
-NEW = ("-3", "192", "0.3")	# the defaults since (patch 0036)
+NEW = ("-0.2", "192", "0.3")	# the defaults since (patch 0036)
+LOW = ("-3", "192", "0.3")	# LimitCeiling -3 (WINEDSOUND_LIMIT_CEILING=-3)
 failures = []
 
 
@@ -151,7 +153,7 @@ def tests(exe):
     fs = 48000
     t = np.arange(fs * 3) / fs
     rng = np.random.default_rng(7)
-    for label, params in (("new", NEW), ("old", OLD)):
+    for label, params in (("new", NEW), ("old", OLD), ("ceiling -3", LOW)):
         ceiling = 10 ** (float(params[0]) / 20)
         ahead = int(params[1])
         # 1. quiet: under the ceiling -> bit for bit, later by `ahead`
@@ -200,7 +202,7 @@ def wav(path, x):
 
 def from_file(exe, path, prefix):
     pre = np.fromfile(path, dtype="<f4").reshape(-1, 2)
-    for label, params in (("old", OLD), ("new", NEW)):
+    for label, params in (("old", OLD), ("new", NEW), ("ceiling-3", LOW)):
         ceiling = 10 ** (float(params[0]) / 20)
         ahead = int(params[1])
         out = run(exe, pre, params)
