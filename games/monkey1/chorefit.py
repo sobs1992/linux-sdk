@@ -35,7 +35,7 @@ movement, timed to English, ends before the voice).
 
 Only what is read for sure is written: the archive in plain or
 deflate-chunked form (ttarch 8 as GOG has it; an encrypted directory,
-chapters 3-5, is left alone and said), each line's record found by its
+chapters 3 and 4: their chores left, said), each line's record found by its
 English length, its block by start, end (end - start = that length), a
 "0"/"1" and a scale; a line that does not fit that is left as it is. A
 chore already in PACK (Buka's own) is not touched. Run by prepare.sh at
@@ -343,7 +343,7 @@ def main():
     try:
         arch = Archive(os.path.join(pack, data[0]))
     except ValueError as e:
-        # chapters 3-5: the data archive's directory (and its chunks) are
+        # chapters 3 and 4: the data archive's directory (and its chunks) are
         # encrypted, the voices' archive is not: the English lengths are
         # known, the chores are not read. In mixed the voices longer than
         # their English recording are made faster as if each had a block of

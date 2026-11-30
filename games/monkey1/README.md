@@ -76,11 +76,12 @@ from the archives and those originals, and writes only what differs
 (again: nothing). On the board (no ffmpeg) `mixed` does what `stretch`
 does and says so; voices made faster before are kept.
 
-Chapters 3-5: the data archive's directory and chunks are encrypted
+Chapters 3 and 4: the data archive's directory and chunks are encrypted
 (Blowfish), its chores not read; the voices' archive is not, so `mixed`
 makes the voices faster as if each line had a block of its English length
 (as almost all of chapter 1's have), no chore changed; the rest is cut as
-before.
+before. Chapter 5's archive is open: done as 1 and 2 (Buka's three chores
+in its Pack left).
 
 A card written before: the sets are made on the PC and put on it
 (`voicesets.py build SRC_PACK OUT`, then `voicesets.py push HOST OUT
