@@ -59,3 +59,7 @@ disagree, on an old card as on a new one.
 `mode = 640x480` and `ini_set = engine.ini screen_x=640 screen_y=480`, the
 picture at the screen's own pixels with bars at the sides, the text as tall
 as at 854x480, nothing stretched (52 fps in the first dialogue).
+
+Back to 854x480 the same evening: the user looked at 640x480 on OGU2 and
+found its text squashed in width ("он сплющенный по ширине. было лучше").
+854x480 stays; 640x480 is not to be offered again.
