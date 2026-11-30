@@ -10,6 +10,16 @@ prepare.sh (games-image.py runs it after the copy):
 - the Russian voices, loading screens, world map pictures and videos over
   the English ones, as the edition's `sound_video_on.bat` does on Windows
   (the copy had never had it run: no voices at all);
+- the screen's own 854x480 in `engine.ini` (`screen_x`, `screen_y`; wine.ini
+  `mode = 854x480`), 2026-11-30: at the edition's 800x600, shown at 640x480,
+  the text was small and soft (the user: "more readable text"). The game
+  draws its interface to the screen's size and its fonts at their own
+  pixels: the text is 1.25 times as tall and sharp; the 2D interface is
+  stretched to 16:9 (portraits a little wide); 48-49 fps in the first room
+  (47 at 800x600). Compared on OGU2 with 800x600 and 640x480 (1:1, bars at
+  the sides, undistorted, text as tall as at 854x480 but narrower):
+  `lab/wip/game-fixes-2026-11-29/corsairs-text/compare-sheet.png`. Not
+  checked: the F2 screens (closed in the first scene), text at sea;
 - the full sea: removes the Intel Fix's second Radeon8500Sea technique
   (`MODULES/Techniques/Weather/RadeonSea.sha`, GeForce 3 pixel shader). The
   ATI one draws the reflections; the frame rate is the same (~50 fps in
