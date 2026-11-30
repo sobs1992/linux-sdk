@@ -1,0 +1,274 @@
+From: Sobs <antohasobne@gmail.com>
+Subject: [PATCH] video: joystick: bareapp: no press or release lost when a
+ reader falls behind
+
+bareapp's link kept bare_app's last 256 messages for its two readers
+(the video driver's keys, the joystick) and a reader further behind lost
+the oldest. A game that read nothing for a while (Serious Sam loading a
+quick save) got up to 278 messages in one poll (what the socket holds),
+the sticks' moves among them: the oldest went, and with them a release
+sent as the load began. The game held that button for good: fire went
+on until it was pressed again, and F2 (F9, the quick load) did nothing
+every other time.
+
+The ring keeps 1024 messages, more than the socket holds, and the link
+keeps the state bare_app sent last (buttons, axes, a mouse's buttons).
+A reader that still falls behind takes that state (BAREAPP_Behind()):
+the joystick and the video driver press and release what differs, so
+no press or release stays lost. The joystick also counts a button of
+bare_app's once each way: a press that came twice no longer holds the
+controller's button.
+
+Upstream: not applicable (SDK-specific)
+Signed-off-by: Sobs <antohasobne@gmail.com>
+---
+diff --git a/src/joystick/bareapp/SDL_bareappjoystick.c b/src/joystick/bareapp/SDL_bareappjoystick.c
+--- a/src/joystick/bareapp/SDL_bareappjoystick.c
++++ b/src/joystick/bareapp/SDL_bareappjoystick.c
+@@ -57,6 +57,7 @@ static struct
+     SDL_Joystick *joystick;
+     int target[GP_COUNT]; /* SDL_GameControllerButton, TRIGGER + axis or NONE */
+     Uint8 held[NBUTTONS + NAXES];
++    Uint8 down[GP_COUNT]; /* bare_app's buttons held here (not the sticks' directions) */
+     SDL_bool rest_sent; /* the axes' resting values, which SDL takes first */
+     Uint32 tail;
+ } jd;
+@@ -178,6 +179,7 @@ static int BAREAPP_JoystickOpen(SDL_Joystick *joystick, int device_index)
+     joystick->nhats = 0;
+     jd.joystick = joystick;
+     SDL_zero(jd.held);
++    SDL_zero(jd.down);
+     jd.rest_sent = SDL_FALSE;
+     return 0;
+ }
+@@ -233,6 +235,22 @@ static void Target(SDL_Joystick *joystick, int target, SDL_bool pressed)
+     }
+ }
+ 
++/* A button of bare_app's pressed or released, once each way: a press
++ * that came twice would hold the controller's button for good */
++static void Code(SDL_Joystick *joystick, int code, SDL_bool pressed)
++{
++    if (jd.target[code] == NONE || (jd.down[code] != 0) == pressed) {
++        return;
++    }
++    jd.down[code] = pressed ? 1 : 0;
++    Target(joystick, jd.target[code], pressed);
++}
++
++static SDL_bool MouseAxis(int code)
++{
++    return jd.mouse_stick >= 0 && (code == jd.mouse_stick || code == jd.mouse_stick + 1);
++}
++
+ static void BAREAPP_JoystickUpdate(SDL_Joystick *joystick)
+ {
+     static const Uint8 axes[GP_AXIS_COUNT] = {
+@@ -249,15 +267,25 @@ static void BAREAPP_JoystickUpdate(SDL_Joystick *joystick)
+         jd.rest_sent = SDL_TRUE;
+     }
+     BAREAPP_Poll();
++    if (BAREAPP_Behind(&jd.tail)) {
++        /* what bare_app holds now */
++        for (i = 0; i < GP_COUNT; i++) {
++            Code(joystick, i, (BAREAPP_Down(i) & 1) ? SDL_TRUE : SDL_FALSE);
++        }
++        for (i = 0; i < GP_AXIS_COUNT; i++) {
++            if (!MouseAxis(i)) {
++                SDL_PrivateJoystickAxis(joystick, axes[i], BAREAPP_Axis(i));
++            }
++        }
++    }
+     while ((m = BAREAPP_Next(&jd.tail)) != NULL) {
+         if (m->type == GAME_MSG_BUTTON && m->code < GP_COUNT) {
+             /* the left stick moves the stick, not the D-pad */
+-            if ((m->flags & GAME_BTN_STICK) || jd.target[m->code] == NONE) {
++            if (m->flags & GAME_BTN_STICK) {
+                 continue;
+             }
+-            Target(joystick, jd.target[m->code], m->pressed ? SDL_TRUE : SDL_FALSE);
+-        } else if (m->type == GAME_MSG_AXIS && m->code < GP_AXIS_COUNT &&
+-                   !(jd.mouse_stick >= 0 && (m->code == jd.mouse_stick || m->code == jd.mouse_stick + 1))) {
++            Code(joystick, m->code, m->pressed ? SDL_TRUE : SDL_FALSE);
++        } else if (m->type == GAME_MSG_AXIS && m->code < GP_AXIS_COUNT && !MouseAxis(m->code)) {
+             SDL_PrivateJoystickAxis(joystick, axes[m->code], m->value);
+         }
+     }
+diff --git a/src/video/bareapp/SDL_bareapp.h b/src/video/bareapp/SDL_bareapp.h
+--- a/src/video/bareapp/SDL_bareapp.h
++++ b/src/video/bareapp/SDL_bareapp.h
+@@ -55,8 +55,21 @@ extern int BAREAPP_FrameHeight(void);
+ extern SDL_bool BAREAPP_Poll(void);
+ 
+ /* Messages received after *tail, one per call; NULL when there are no
+- * more. Each reader keeps its own tail (starting at 0). */
++ * more. Each reader keeps its own tail (starting at 0). A reader that
++ * fell further behind than the messages kept gets SDL_TRUE from
++ * BAREAPP_Behind() (its tail is then at the newest): it sets what it
++ * holds from BAREAPP_Down(), BAREAPP_Axis() and BAREAPP_MouseDown(),
++ * what bare_app sent last, as none of the lost messages may be a press
++ * or a release that never comes (fire held on in a game). */
+ extern const struct game_msg *BAREAPP_Next(Uint32 *tail);
++extern SDL_bool BAREAPP_Behind(Uint32 *tail);
++/* bare_app's button (enum gp_button) as sent last: bit 0 pressed as a
++ * button, bit 1 as a stick's direction (GAME_BTN_STICK) */
++extern Uint8 BAREAPP_Down(int button);
++/* an axis (enum gp_axis) as sent last */
++extern Sint16 BAREAPP_Axis(int axis);
++/* a mouse button (GAME_MOUSE_LEFT...) as sent last */
++extern SDL_bool BAREAPP_MouseDown(int button);
+ 
+ /* Source pixel layouts for BAREAPP_Present */
+ typedef enum
+diff --git a/src/video/bareapp/SDL_bareapplink.c b/src/video/bareapp/SDL_bareapplink.c
+--- a/src/video/bareapp/SDL_bareapplink.c
++++ b/src/video/bareapp/SDL_bareapplink.c
+@@ -30,9 +30,11 @@
+ #include "SDL_log.h"
+ #include "SDL_bareapp.h"
+ 
+-/* Messages kept for the readers (video: keys, joystick): a reader that
+- * falls further behind loses the oldest */
+-#define RING 256
++/* Messages kept for the readers (video: keys, joystick): more than the
++ * socket holds (about 250 of them: a game that read nothing during a
++ * load reads them all in one poll). A reader that falls further behind
++ * loses them and takes the state below instead (BAREAPP_Behind()). */
++#define RING 1024
+ 
+ typedef enum
+ {
+@@ -50,6 +52,10 @@ static struct
+     SDL_bool gone;
+     struct game_msg ring[RING];
+     Uint32 head;
++    /* what bare_app sent last, whatever a reader lost */
++    Uint8 down[GP_COUNT];           /* bit 0: a button, bit 1: a stick's direction */
++    Sint16 axis[GP_AXIS_COUNT];
++    Uint8 mouse;                    /* bits of GAME_MOUSE_LEFT... */
+     ScaleMode scale;
+     SDL_bool nearest;
+     Uint64 period_ns, last_ns;
+@@ -142,6 +148,14 @@ SDL_bool BAREAPP_Poll(void)
+     }
+     while ((n = game_link_recv(&msg)) > 0) {
+         ba.ring[ba.head++ % RING] = msg;
++        if (msg.type == GAME_MSG_BUTTON && msg.code < GP_COUNT) {
++            const Uint8 bit = (msg.flags & GAME_BTN_STICK) ? 2 : 1;
++            ba.down[msg.code] = msg.pressed ? (ba.down[msg.code] | bit) : (ba.down[msg.code] & ~bit);
++        } else if (msg.type == GAME_MSG_AXIS && msg.code < GP_AXIS_COUNT) {
++            ba.axis[msg.code] = msg.value;
++        } else if (msg.type == GAME_MSG_MOUSE_BUTTON && msg.code < 8) {
++            ba.mouse = msg.pressed ? (ba.mouse | (1u << msg.code)) : (ba.mouse & ~(1u << msg.code));
++        }
+     }
+     if (n < 0) {
+         ba.gone = SDL_TRUE;
+@@ -150,10 +164,21 @@ SDL_bool BAREAPP_Poll(void)
+     return !ba.gone;
+ }
+ 
++SDL_bool BAREAPP_Behind(Uint32 *tail)
++{
++    if (ba.head - *tail <= RING) {
++        return SDL_FALSE;
++    }
++    SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "bareapp: %u messages lost by a reader: taking the state",
++                (unsigned)(ba.head - *tail - RING));
++    *tail = ba.head;
++    return SDL_TRUE;
++}
++
+ const struct game_msg *BAREAPP_Next(Uint32 *tail)
+ {
+     if (ba.head - *tail > RING) {
+-        *tail = ba.head - RING;
++        *tail = ba.head - RING; /* a reader that did not ask BAREAPP_Behind() */
+     }
+     if (*tail == ba.head) {
+         return NULL;
+@@ -161,6 +186,21 @@ const struct game_msg *BAREAPP_Next(Uint32 *tail)
+     return &ba.ring[(*tail)++ % RING];
+ }
+ 
++Uint8 BAREAPP_Down(int button)
++{
++    return button >= 0 && button < GP_COUNT ? ba.down[button] : 0;
++}
++
++Sint16 BAREAPP_Axis(int axis)
++{
++    return axis >= 0 && axis < GP_AXIS_COUNT ? ba.axis[axis] : 0;
++}
++
++SDL_bool BAREAPP_MouseDown(int button)
++{
++    return button >= 0 && button < 8 && (ba.mouse & (1u << button)) ? SDL_TRUE : SDL_FALSE;
++}
++
+ /* ---- frames ------------------------------------------------------------- */
+ 
+ static SDL_INLINE Uint32 Pixel(const Uint32 *row, int x, BAREAPP_Format format)
+diff --git a/src/video/bareapp/SDL_bareappvideo.c b/src/video/bareapp/SDL_bareappvideo.c
+--- a/src/video/bareapp/SDL_bareappvideo.c
++++ b/src/video/bareapp/SDL_bareappvideo.c
+@@ -292,6 +292,49 @@ static int BAREAPP_SetRelativeMouseMode(SDL_bool enabled)
+ static void ShowLateCopy(_THIS);
+ #endif
+ 
++/* Lost messages (BAREAPP_Behind()): the keys, the buttons as the mouse's,
++ * a USB mouse's buttons and the stick that is the mouse as bare_app sent
++ * them last */
++static void Resync(int *dx, int *dy)
++{
++    static const Uint8 buttons[] = {
++        [GAME_MOUSE_LEFT] = SDL_BUTTON_LEFT, [GAME_MOUSE_RIGHT] = SDL_BUTTON_RIGHT,
++        [GAME_MOUSE_MIDDLE] = SDL_BUTTON_MIDDLE
++    };
++    struct game_msg m;
++    Uint32 state = SDL_GetMouseState(NULL, NULL);
++    int i, bit;
++
++    SDL_zero(m);
++    m.type = GAME_MSG_BUTTON;
++    for (i = 0; i < GP_COUNT; i++) {
++        const Uint8 want = BAREAPP_Down(i);
++
++        for (bit = 1; bit <= 2; bit <<= 1) {
++            if ((want & bit) != (vd.down[i] & bit)) {
++                m.code = (Uint8)i;
++                m.pressed = (want & bit) ? 1 : 0;
++                m.flags = bit == 2 ? GAME_BTN_STICK : 0;
++                Button(&m, dx, dy);
++            }
++        }
++    }
++    /* a USB mouse's own buttons, not those the gamepad's make */
++    for (i = 0; i < (int)SDL_arraysize(buttons); i++) {
++        const SDL_bool want = BAREAPP_MouseDown(i);
++        const SDL_bool is = (state & SDL_BUTTON(buttons[i])) ? SDL_TRUE : SDL_FALSE;
++
++        if (want != is && !vd.mouse_count[buttons[i]]) {
++            MouseMove(dx, dy);
++            SDL_SendMouseButton(SDL_GetMouseFocus(), 0, want ? SDL_PRESSED : SDL_RELEASED, buttons[i]);
++        }
++    }
++    if (vd.mouse_stick >= 0) {
++        vd.stick[0] = (float)BAREAPP_Axis(vd.mouse_stick) / GAME_AXIS_MAX;
++        vd.stick[1] = (float)BAREAPP_Axis(vd.mouse_stick + 1) / GAME_AXIS_MAX;
++    }
++}
++
+ static void BAREAPP_PumpEvents(_THIS)
+ {
+     const struct game_msg *m;
+@@ -301,6 +344,9 @@ static void BAREAPP_PumpEvents(_THIS)
+         vd.quit_sent = SDL_TRUE;
+         SDL_SendQuit();
+     }
++    if (BAREAPP_Behind(&vd.tail)) {
++        Resync(&dx, &dy);
++    }
+     while ((m = BAREAPP_Next(&vd.tail)) != NULL) {
+         if (m->type == GAME_MSG_BUTTON) {
+             Button(m, &dx, &dy);

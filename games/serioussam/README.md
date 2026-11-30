@@ -29,7 +29,17 @@ the Russian edition patched to 1.05) and `ssam2` (The Second Encounter,
 - SIGTERM quits as the menu's Quit (bare_app's quit saves the settings);
   a normal end is exit status 0.
 - Aim assist as in RTCW and DOOM 3 BFG (`plr_iAimAssist`, on by default;
-  the single player's "Game options", "Aim assist").
+  the single player's "Game options", "Aim assist"). It reads the world on
+  the main thread only (0011): its ray cast from the engine's timer thread
+  raced the game's and left a sector marked as ray-tested, after which
+  shots and the crosshair hit nothing there (enemies near the player could
+  not be hurt). It pulls the view to the nearest point of the target's box,
+  not to its middle (walking up to an enemy turned the view to its belt).
+- Fire stops whenever it is not held (0012): with fire held into a quick
+  load the weapon fired on after the release. The rest of that fault was
+  in SDL's bareapp link (bare-app/sdl2/0007: a release lost when the game
+  read a full socket at once) and in bare_app (game_msgq.c: messages the
+  game's full socket refused were dropped).
 
 ## prepare.sh (games-image.py runs it after the copy)
 

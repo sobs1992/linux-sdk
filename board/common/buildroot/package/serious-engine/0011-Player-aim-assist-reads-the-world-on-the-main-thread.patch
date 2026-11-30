@@ -1,0 +1,275 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Mon, 30 Nov 2026 03:10:00 +0100
+Subject: [PATCH 11/12] Player: aim assist reads the world on the main thread
+ only
+
+ctl_ComposeActionPacket runs on the main thread for a frame's prescan
+and on the engine's timer thread for a tick's action, beside the main
+thread's game. The aim assist cast its visibility ray on both: a ray
+from the timer thread raced the game's (CCastRay's active sectors are
+one static array, marked in the sectors themselves), and a sector left
+marked as tested was skipped by every later ray: the crosshair stopped
+taking the colour of enemies there and shots and the knife did no damage
+in it, not even to its floor, while from farther away (another sector)
+they still did. The target is looked for in the prescan only; the
+tick's action takes the friction the last prescan found (for 0.25 s).
+
+The target's point is its box's point nearest to the line of aim, not
+the box's middle: a line of aim through the box is on the target, and
+adhesion no longer turns the view down to an enemy's belt as the player
+walks up to it (30 degrees down at 1.6 m).
+---
+ SamTFE/Sources/Entities/Common/AimAssist.h   | 74 ++++++++++++++++----
+ SamTSE/Sources/EntitiesMP/Common/AimAssist.h | 74 ++++++++++++++++----
+ 2 files changed, 118 insertions(+), 30 deletions(-)
+
+diff --git a/SamTFE/Sources/Entities/Common/AimAssist.h b/SamTFE/Sources/Entities/Common/AimAssist.h
+index 0b96cd1..e787e08 100644
+--- a/SamTFE/Sources/Entities/Common/AimAssist.h
++++ b/SamTFE/Sources/Entities/Common/AimAssist.h
+@@ -16,7 +16,21 @@
+  *
+  * plr_iAimAssist 0 turns it off (the game's options: "Aim assist").
+  * Included once, by Player.es, where ctl_ComposeActionPacket calls
+- * AimAssist_Apply before the stick's and the mouse's turns are added. */
++ * AimAssist_Apply before the stick's and the mouse's turns are added.
++ *
++ * Threads: ctl_ComposeActionPacket runs on the main thread for a frame's
++ * prescan (bPreScan) and on the engine's timer thread for a tick's action
++ * (CGame::GameHandleTimer), while the main thread runs the game. The world
++ * (its entities, and ray casts: CCastRay keeps its active sectors in one
++ * static array and marks them in the sectors) is read only in the prescan;
++ * the tick's action takes the friction the last prescan found. A ray cast
++ * from the timer thread raced the game's: a sector left marked as tested
++ * was skipped by every later ray (shots and the crosshair hit nothing in
++ * it, not even its floor).
++ *
++ * The target's point is its box's point nearest to the line of aim: a line
++ * of aim through the box is on the target, and adhesion does not pull it
++ * to the box's middle (near an enemy that turned the view to its belt). */
+ 
+ #define AIMASSIST_RANGE        76.2f   // 3000 inches
+ #define AIMASSIST_RADIUS       2.44f   // 96 inches: the window around the line of aim
+@@ -24,6 +38,7 @@
+ #define AIMASSIST_FRICTION     0.4f    // the stick's turning on the target
+ #define AIMASSIST_ADHESION     0.25f   // of the angle left, a 60 Hz frame
+ #define AIMASSIST_ADHESION_MAX 0.6f    // degrees, a 60 Hz frame
++#define AIMASSIST_FRICTION_AGE 0.25    // seconds a prescan's friction holds for the ticks
+ 
+ INDEX plr_iAimAssist = 1;
+ 
+@@ -87,10 +102,17 @@ static BOOL AimAssist_FindTarget(CPlayer *penPlayer, const CPlacement3D &plView,
+     if (crRay.cr_penHit!=NULL && crRay.cr_penHit!=apenBest[i]) {
+       continue;   // something else in the way
+     }
+-    vTarget = avPoint[i];
+-    const FLOAT3D vTo = vTarget-vEye;
+-    const FLOAT fAlong = vTo%vDir;
+-    fOffAxis = (vTo-vDir*fAlong).Length();
++    // the line of aim at the middle's depth, and the box's point nearest
++    // to it there
++    FLOATaabbox3D box;
++    apenBest[i]->GetBoundingBox(box);
++    const FLOAT fAlong = (avPoint[i]-vEye)%vDir;
++    const FLOAT3D vOnLine = vEye+vDir*fAlong;
++    vTarget = vOnLine;
++    for (INDEX iAxis=1; iAxis<=3; iAxis++) {
++      vTarget(iAxis) = Clamp(vOnLine(iAxis), box.Min()(iAxis), box.Max()(iAxis));
++    }
++    fOffAxis = (vTarget-vOnLine).Length();
+     fWindow = AIMASSIST_RADIUS*(1.0f+Min(fAlong, AIMASSIST_RADIUS_FAR)/AIMASSIST_RADIUS_FAR);
+     return TRUE;
+   }
+@@ -98,21 +120,41 @@ static BOOL AimAssist_FindTarget(CPlayer *penPlayer, const CPlacement3D &plView,
+ }
+ 
+ // slows the stick's turn (paAction.pa_aRotation, heading and pitch) near a
+-// target and, while moving, turns towards it; bPreScan: once a frame
++// target and, while moving, turns towards it. bPreScan: once a frame, on
++// the main thread: the target is looked for and the friction kept; else a
++// tick's action on the timer thread: the kept friction only
++static FLOAT _fAimAssistFriction = 1.0f;   // the last prescan's
++static CTimerValue _tvAimAssistFriction;   // when it was found
++static BOOL _bAimAssistFriction = FALSE;
++
+ static void AimAssist_Apply(CPlayer *penPlayer, CPlayerAction &paAction, BOOL bPreScan,
+   BOOL bMoving)
+ {
++  if (!bPreScan) {
++    // nothing of the world here: the main thread is running the game
++    FLOAT fFriction = 1.0f;
++    if (plr_iAimAssist && _bAimAssistFriction
++      && (_pTimer->GetHighPrecisionTimer()-_tvAimAssistFriction).GetSeconds()<AIMASSIST_FRICTION_AGE) {
++      fFriction = _fAimAssistFriction;
++    }
++    paAction.pa_aRotation(1) *= fFriction;
++    paAction.pa_aRotation(2) *= fFriction;
++    return;
++  }
++
+   static CTimerValue tvLast;
+   static BOOL bLast = FALSE;
+   FLOAT fFrame = 1.0f/60.0f;
+-  if (bPreScan) {
+-    const CTimerValue tvNow = _pTimer->GetHighPrecisionTimer();
+-    if (bLast) {
+-      fFrame = Clamp((FLOAT)(tvNow-tvLast).GetSeconds(), 0.001f, 0.1f);
+-    }
+-    tvLast = tvNow;
+-    bLast = TRUE;
++  const CTimerValue tvNow = _pTimer->GetHighPrecisionTimer();
++  if (bLast) {
++    fFrame = Clamp((FLOAT)(tvNow-tvLast).GetSeconds(), 0.001f, 0.1f);
+   }
++  tvLast = tvNow;
++  bLast = TRUE;
++
++  _fAimAssistFriction = 1.0f;
++  _tvAimAssistFriction = tvNow;
++  _bAimAssistFriction = TRUE;
+   if (!plr_iAimAssist || !(penPlayer->GetFlags()&ENF_ALIVE)) {
+     return;
+   }
+@@ -126,11 +168,13 @@ static void AimAssist_Apply(CPlayer *penPlayer, CPlayerAction &paAction, BOOL bP
+ 
+   // friction: the stick turns slower near the target
+   const FLOAT fFriction = AIMASSIST_FRICTION + (1.0f-AIMASSIST_FRICTION)*fOffAxis/fWindow;
++  _fAimAssistFriction = fFriction;
+   paAction.pa_aRotation(1) *= fFriction;
+   paAction.pa_aRotation(2) *= fFriction;
+ 
+-  // adhesion: while moving, once a frame, towards the target
+-  if (!bPreScan || !bMoving || fOffAxis>=AIMASSIST_RADIUS) {
++  // adhesion: while moving, towards the target's point (none while the line
++  // of aim goes through its box)
++  if (!bMoving || fOffAxis>=AIMASSIST_RADIUS || fOffAxis<=0.0f) {
+     return;
+   }
+   ANGLE3D aAim;
+diff --git a/SamTSE/Sources/EntitiesMP/Common/AimAssist.h b/SamTSE/Sources/EntitiesMP/Common/AimAssist.h
+index 0b96cd1..e787e08 100644
+--- a/SamTSE/Sources/EntitiesMP/Common/AimAssist.h
++++ b/SamTSE/Sources/EntitiesMP/Common/AimAssist.h
+@@ -16,7 +16,21 @@
+  *
+  * plr_iAimAssist 0 turns it off (the game's options: "Aim assist").
+  * Included once, by Player.es, where ctl_ComposeActionPacket calls
+- * AimAssist_Apply before the stick's and the mouse's turns are added. */
++ * AimAssist_Apply before the stick's and the mouse's turns are added.
++ *
++ * Threads: ctl_ComposeActionPacket runs on the main thread for a frame's
++ * prescan (bPreScan) and on the engine's timer thread for a tick's action
++ * (CGame::GameHandleTimer), while the main thread runs the game. The world
++ * (its entities, and ray casts: CCastRay keeps its active sectors in one
++ * static array and marks them in the sectors) is read only in the prescan;
++ * the tick's action takes the friction the last prescan found. A ray cast
++ * from the timer thread raced the game's: a sector left marked as tested
++ * was skipped by every later ray (shots and the crosshair hit nothing in
++ * it, not even its floor).
++ *
++ * The target's point is its box's point nearest to the line of aim: a line
++ * of aim through the box is on the target, and adhesion does not pull it
++ * to the box's middle (near an enemy that turned the view to its belt). */
+ 
+ #define AIMASSIST_RANGE        76.2f   // 3000 inches
+ #define AIMASSIST_RADIUS       2.44f   // 96 inches: the window around the line of aim
+@@ -24,6 +38,7 @@
+ #define AIMASSIST_FRICTION     0.4f    // the stick's turning on the target
+ #define AIMASSIST_ADHESION     0.25f   // of the angle left, a 60 Hz frame
+ #define AIMASSIST_ADHESION_MAX 0.6f    // degrees, a 60 Hz frame
++#define AIMASSIST_FRICTION_AGE 0.25    // seconds a prescan's friction holds for the ticks
+ 
+ INDEX plr_iAimAssist = 1;
+ 
+@@ -87,10 +102,17 @@ static BOOL AimAssist_FindTarget(CPlayer *penPlayer, const CPlacement3D &plView,
+     if (crRay.cr_penHit!=NULL && crRay.cr_penHit!=apenBest[i]) {
+       continue;   // something else in the way
+     }
+-    vTarget = avPoint[i];
+-    const FLOAT3D vTo = vTarget-vEye;
+-    const FLOAT fAlong = vTo%vDir;
+-    fOffAxis = (vTo-vDir*fAlong).Length();
++    // the line of aim at the middle's depth, and the box's point nearest
++    // to it there
++    FLOATaabbox3D box;
++    apenBest[i]->GetBoundingBox(box);
++    const FLOAT fAlong = (avPoint[i]-vEye)%vDir;
++    const FLOAT3D vOnLine = vEye+vDir*fAlong;
++    vTarget = vOnLine;
++    for (INDEX iAxis=1; iAxis<=3; iAxis++) {
++      vTarget(iAxis) = Clamp(vOnLine(iAxis), box.Min()(iAxis), box.Max()(iAxis));
++    }
++    fOffAxis = (vTarget-vOnLine).Length();
+     fWindow = AIMASSIST_RADIUS*(1.0f+Min(fAlong, AIMASSIST_RADIUS_FAR)/AIMASSIST_RADIUS_FAR);
+     return TRUE;
+   }
+@@ -98,21 +120,41 @@ static BOOL AimAssist_FindTarget(CPlayer *penPlayer, const CPlacement3D &plView,
+ }
+ 
+ // slows the stick's turn (paAction.pa_aRotation, heading and pitch) near a
+-// target and, while moving, turns towards it; bPreScan: once a frame
++// target and, while moving, turns towards it. bPreScan: once a frame, on
++// the main thread: the target is looked for and the friction kept; else a
++// tick's action on the timer thread: the kept friction only
++static FLOAT _fAimAssistFriction = 1.0f;   // the last prescan's
++static CTimerValue _tvAimAssistFriction;   // when it was found
++static BOOL _bAimAssistFriction = FALSE;
++
+ static void AimAssist_Apply(CPlayer *penPlayer, CPlayerAction &paAction, BOOL bPreScan,
+   BOOL bMoving)
+ {
++  if (!bPreScan) {
++    // nothing of the world here: the main thread is running the game
++    FLOAT fFriction = 1.0f;
++    if (plr_iAimAssist && _bAimAssistFriction
++      && (_pTimer->GetHighPrecisionTimer()-_tvAimAssistFriction).GetSeconds()<AIMASSIST_FRICTION_AGE) {
++      fFriction = _fAimAssistFriction;
++    }
++    paAction.pa_aRotation(1) *= fFriction;
++    paAction.pa_aRotation(2) *= fFriction;
++    return;
++  }
++
+   static CTimerValue tvLast;
+   static BOOL bLast = FALSE;
+   FLOAT fFrame = 1.0f/60.0f;
+-  if (bPreScan) {
+-    const CTimerValue tvNow = _pTimer->GetHighPrecisionTimer();
+-    if (bLast) {
+-      fFrame = Clamp((FLOAT)(tvNow-tvLast).GetSeconds(), 0.001f, 0.1f);
+-    }
+-    tvLast = tvNow;
+-    bLast = TRUE;
++  const CTimerValue tvNow = _pTimer->GetHighPrecisionTimer();
++  if (bLast) {
++    fFrame = Clamp((FLOAT)(tvNow-tvLast).GetSeconds(), 0.001f, 0.1f);
+   }
++  tvLast = tvNow;
++  bLast = TRUE;
++
++  _fAimAssistFriction = 1.0f;
++  _tvAimAssistFriction = tvNow;
++  _bAimAssistFriction = TRUE;
+   if (!plr_iAimAssist || !(penPlayer->GetFlags()&ENF_ALIVE)) {
+     return;
+   }
+@@ -126,11 +168,13 @@ static void AimAssist_Apply(CPlayer *penPlayer, CPlayerAction &paAction, BOOL bP
+ 
+   // friction: the stick turns slower near the target
+   const FLOAT fFriction = AIMASSIST_FRICTION + (1.0f-AIMASSIST_FRICTION)*fOffAxis/fWindow;
++  _fAimAssistFriction = fFriction;
+   paAction.pa_aRotation(1) *= fFriction;
+   paAction.pa_aRotation(2) *= fFriction;
+ 
+-  // adhesion: while moving, once a frame, towards the target
+-  if (!bPreScan || !bMoving || fOffAxis>=AIMASSIST_RADIUS) {
++  // adhesion: while moving, towards the target's point (none while the line
++  // of aim goes through its box)
++  if (!bMoving || fOffAxis>=AIMASSIST_RADIUS || fOffAxis<=0.0f) {
+     return;
+   }
+   ANGLE3D aAim;
+-- 
+2.53.0
+

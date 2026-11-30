@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Mon, 30 Nov 2026 03:12:00 +0100
+Subject: [PATCH 12/12] Player: the weapon stops firing whenever fire is not
+ held
+
+Fire stopped on the release only (an edge in the action packets). With
+fire held into a quick load and let go during it, the first tick of the
+loaded game could still read the button down: the weapon started firing
+there and the release did not stop it, so it fired on until fire was
+pressed again. Each tick in which fire is not held while the weapon
+fires sends the release again.
+---
+ SamTFE/Sources/Entities/Player.es   | 8 ++++++--
+ SamTSE/Sources/EntitiesMP/Player.es | 8 ++++++--
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/SamTFE/Sources/Entities/Player.es b/SamTFE/Sources/Entities/Player.es
+index fe00ff8..8d14247 100644
+--- a/SamTFE/Sources/Entities/Player.es
++++ b/SamTFE/Sources/Entities/Player.es
+@@ -4060,8 +4060,12 @@ functions:
+     if (ulNewButtons&PLACT_FIRE) {
+       ((CPlayerWeapons&)*m_penWeapons).SendEvent(EFireWeapon());
+     }
+-    // if fire is released
+-    if (ulReleasedButtons&PLACT_FIRE) {
++    // if fire is released, or is not held while the weapon fires: a
++    // release as an edge alone was lost (a quick load with fire held: the
++    // first tick after it read the button still down, fire began in the
++    // loaded game and went on after the release)
++    if ((ulReleasedButtons&PLACT_FIRE)
++      || (!(ulButtonsNow&PLACT_FIRE) && ((CPlayerWeapons&)*m_penWeapons).m_bFireWeapon)) {
+       ((CPlayerWeapons&)*m_penWeapons).SendEvent(EReleaseWeapon());
+     }
+     // if reload is pressed
+diff --git a/SamTSE/Sources/EntitiesMP/Player.es b/SamTSE/Sources/EntitiesMP/Player.es
+index 329baa4..64bf2da 100644
+--- a/SamTSE/Sources/EntitiesMP/Player.es
++++ b/SamTSE/Sources/EntitiesMP/Player.es
+@@ -4618,8 +4618,12 @@ functions:
+     if (ulNewButtons&PLACT_FIRE) {
+       ((CPlayerWeapons&)*m_penWeapons).SendEvent(EFireWeapon());
+     }
+-    // if fire is released
+-    if (ulReleasedButtons&PLACT_FIRE) {
++    // if fire is released, or is not held while the weapon fires: a
++    // release as an edge alone was lost (a quick load with fire held: the
++    // first tick after it read the button still down, fire began in the
++    // loaded game and went on after the release)
++    if ((ulReleasedButtons&PLACT_FIRE)
++      || (!(ulButtonsNow&PLACT_FIRE) && ((CPlayerWeapons&)*m_penWeapons).m_bFireWeapon)) {
+       ((CPlayerWeapons&)*m_penWeapons).SendEvent(EReleaseWeapon());
+     }
+     // if reload is pressed
+-- 
+2.53.0
+
