@@ -712,3 +712,84 @@ r15 (замечания проверки): SDK 57bab96 (speaker без dmix, tes
 r16 (2c, ускорение реплик): SDK 53e3a5c (chorefit режимы, voicefit.py, тест), 9727b0d
 (voicesets.py, voiceset.sh), d163c42 (prepare.sh, манифест, README), и коммит этого
 файла. bare_app не менялся. Ничего не слито и не отправлено.
+
+## Слияние и обновление приставок 2026-11-30 (r17)
+
+Слова пользователя: «когда закончишь, сливай в мастер и актуализируй обе приставки. я проверю
+вечером»; «меня не жди, сливай по готовности, без моего подтверждения».
+
+**Тесты перед слиянием** (рабочее дерево game-fixes, SDK 34cc1ff, bare_app 24ff334):
+ПК-сборка bare_app (`pc_defconfig`), `ctest -j3` целиком — 26 из 27; упал `ui_rows` одной
+проверкой покрытия `bt-move: its row moved under some of them` (2 при пороге 3: сколько раз
+строка сдвинулась под нажатием в симуляции Bluetooth зависит от времени; проверки правильности
+того же случая — 60 из 60, отказов нет). Ветка списка Bluetooth не меняет. `ui_rows` отдельно —
+Passed (530 с). Скрипты: test-asound-conf (42 ok; `--mutate` — все 5 мутаций ловятся),
+test-card-rw 16 OK, test-recipe-import 7 OK, test-unit-update 32 OK, test-card-recipes 20 OK
+(с `TEST_BARE_APP_WINE`), test-tomi-voicefit гл. 1 и 2 (`TOMI_PACK`, только чтение; Pack гл. 1
+до/после тот же) 2+2 OK, test-bare-web 120 OK.
+
+**Слияние** fast-forward: master SDK b49de54 → 34cc1ff, bare_app e22c5e2 → 24ff334 (объекты
+подмодуля у рабочего дерева общие с основным: fetch не понадобился). Основное дерево на
+`master`, чистое; ветки update-tools и game-fixes оставлены. Не отправлено.
+
+**Сборка в основном дереве** (output/ogu):
+- Wine: в дерево сборки `wine-wow64-11.0` наложены 0036 и 0037 (`patch -p1`; 0035 там уже был
+  наложен руками раньше, в `.applied_patches_list` его не было — дописаны 0035, 0036, 0037),
+  `.stamp_patched` не тронут; `rootfs-make BR=wine-wow64-rebuild` пересобрал только
+  `dlls/dsound` (обе архитектуры) и `winealsa.drv`.
+- `sdl2-dirclean`, `serious-engine-dirclean`, сборка заново: SDL2 с патчами bareapp 0001–0007
+  (хук bare-app), Serious Engine 0001–0012; `bare-app-rebuild`; `make rootfs`.
+- Сверка с OGU2 (файлы, проверенные там руками): `asound.conf` 1ddf459b и `wine-alsa.conf`
+  1931bc64 — те же; `dsound.dll` i386/aarch64 (a1cb001f/c2ffc0d1 против 3161051b/5a66634a) —
+  отличаются 6 байтами: метка времени PE в заголовке и в каталоге отладки; `winealsa.so`
+  (65ff6bc9 против 5fb9fc84), `libEntities.so`, `libEntitiesMP.so`, `bare_app_wine` — разделы
+  .text/.rodata/.data/.dynsym те же, у копий OGU2 оставлен `.comment` (снимались своим strip);
+  `bare_app`, `bare_app_doom`, `libSDL2` — отличаются только путями сборки в строках `__FILE__`
+  (остальные строки те же). Строки правок в файлах: `WINEDSOUND_LIMIT_CEILING`, `LimitAhead`
+  (dsound), `"%s" still busy after 3 s` (winealsa), `bareapp: %u messages lost by a reader`
+  (SDL2), `ini_set`, `zoom` (bare_app_wine).
+
+**Обновление** `scripts/unit-update.py ogu ogu1 ogu2` из чистого master: сборка 78 с, пакет
+`ogu-507-2026-11-30-34cc1ff.upd` (143 МиБ). OGU1 (сборка 480): проверка 0, копирование 24,
+установка 20, перезагрузка 18, подтверждение 32, всего 96 с. OGU2 (ec7dc7d без номера, старый
+`system-update` того же содержания): 0 / 24 / 24 / 18 / 22, всего 91 с. Обе: слот b подтверждён,
+`BUILD=507`, файлы `/etc/system-keep` до = после, `/games` ro, writers=0, сайт 200; 17 ключевых
+файлов (dsound ×2, winealsa, quartz, libSDL2, libEntities/MP, bare_app, bare_app_wine,
+bare_app_doom, asound.conf, wine-alsa.conf, card-recipes, S89recipes, card/id, манифест,
+sdk-release) = собранным. Экран «Обновление системы»: «Установлена: сборка 507, 2026-11-30».
+- Рецепты карты (`/var/log/card-recipes.log`): OGU1 — 7 `wine.ini` (bardstale, bout, coldfear,
+  corsairs, gun, swash, syberia), больше ничего; OGU2 (первый запуск механизма) — `gun/wine.ini`
+  и 11 обложек (fallout, fallout2, gun, monkey2–5, nfsmw, pop, rtcw, swash: сделаны раньше
+  другим кодом), плюс отметка `/games/.recipes`. Сверка md5 всех файлов `/games/*` и
+  `/games/*/*` до/после — изменились только они; данные Monkey Island (Pack, voicefit),
+  сохранения (профиль Wine, `/data/wine/games`, `/data/ssam1`, `/data/ssam2`) и
+  `/games/backups` те же; слоя `/games/recipes/` на обеих картах нет. Старые файлы —
+  `/data/sdk-backup/recipes/2026-11-30-100129/` (OGU1), `.../2026-01-19-071655/` (OGU2: часы).
+
+**Monkey Island на картах** (`voicesets.py push`, mixed): OGU1 — гл. 1 (1403 файла) и гл. 2 (1765),
+прежние файлы карты в `/data/tomi-voice/monkeyN/before`; OGU2 — гл. 2 (гл. 1 там уже mixed).
+md5 наборов на картах сходятся, карты ro, writers=0. Главы 3–5 не ставились.
+
+**Дымовая проверка** (снимки `lab/wip/game-fixes-merge-2026-11-30/`):
+
+| | OGU1 | OGU2 |
+|---|---|---|
+| Syberia до меню | трансляция включена (`stream=1` у OGU1): игра в петле card1 (`BARE_APP_ALSA_DEFAULT=bare_app_loop`), card0 — bare_app; с выключенной на время трансляцией: card0 — Syberia.exe, S32_LE 48000, 480/1920 | card0 — Syberia.exe, S32_LE 48000, 480/1920; underrun/busy в журнале 0 |
+| Serious Sam, новая игра 30 с | S16_LE 44100, 2048/4100, 300 замеров RUNNING, 0 перезапусков, 44094 кадр/с; underrun 0 | то же, 44107 кадр/с; underrun 0 |
+| «Корсары» до меню | 854×480 на весь экран; на карте `engine.ini` 800×600 (02bda1d4), в дереве игры 854/480 (ini_set, строка в журнале) | то же |
+| Monkey Island 1, новая игра | реплики с субтитрами, голоса открываются из Pack, 30 fps, до палубы без зависаний | то же (до палубы, подсказка управления) |
+| щелчок громкости после каждой игры | владелец card0 — bare_app, busy в журнале 0 | то же |
+
+Свои следы убраны: быстрое сохранение Serious Sam от новой игры (`QuickSave000003.*`) и его
+журнал, `prefs.prop` и `101_auto.save` Monkey Island 1, журналы «Корсаров» — из копии;
+автокопии `bare-backup`, сделанные после моих запусков, удалены через card-rw, а на OGU2 три
+прежние автокопии, вытесненные ими (corsairs, monkey1, ssam1: хранятся 3), возвращены из копии;
+`/etc/bare_app.conf` (порядок «недавних», трансляция OGU1, громкость) — из копии до проверки
+(md5 4c582fb6 / 21f59a2c). Остались журналы запусков в `/data/logs/<игра>/` и кэш шейдеров.
+Резервные копии до работы — `lab/backups/ogu/game-fixes-merge-2026-11-30/`,
+`lab/backups/ogu2/game-fixes-merge-2026-11-30/`.
+
+**Не проверено** (ухо): звук в играх и щелчки на слух; реплики Monkey Island гл. 2 в игре.
+
+**Убрано на ПК**: каталоги сборки исполнителей `apps/bare_app/build-r11-{pc,ogu}`,
+`build-r17-pc` в рабочем дереве game-fixes, `~/.cache/claude-r11/wine-build`.
