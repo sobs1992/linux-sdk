@@ -243,6 +243,9 @@ dir = monkey1
 source = lab/games/Tales of Monkey Island/Tales of Monkey Island 1
 overlay = games/monkey1/overlay
 run = games/monkey1/prepare.sh
+; the Russian lines cut short: faster and longer chores (mixed), only
+; longer chores (stretch) or neither (off): games/monkey1/chorefit.py
+env = TOMI_VOICE_FIT=mixed
 file = lab/redist/SysWOW64/D3DX9_41.dll
 cover = lab/games/Tales of Monkey Island/Tales of Monkey Island 3/Pack/obj_cardtarotloversguybrush.d3dtx
 cover_crop = 545 175 350
@@ -256,6 +259,9 @@ dir = monkey2
 source = lab/games/Tales of Monkey Island/Tales of Monkey Island 2
 overlay = games/monkey2/overlay
 run = games/monkey2/prepare.sh
+; the Russian lines cut short: faster and longer chores (mixed), only
+; longer chores (stretch) or neither (off): games/monkey1/chorefit.py
+env = TOMI_VOICE_FIT=mixed
 file = lab/redist/SysWOW64/D3DX9_41.dll
 cover = lab/games/Tales of Monkey Island/Tales of Monkey Island 2/MonkeyIsland102.exe:icon
 cover_crop = fit

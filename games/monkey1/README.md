@@ -47,20 +47,48 @@ for 2.12 s). The game's sound path (FMOD Ex through WASAPI, Wine's
 mmdevapi and winealsa: not DirectSound) plays the shorter lines whole: the
 cut is the edition's, the same on Windows.
 
-`chorefit.py` (each chapter's prepare.sh, at the install) copies every
-chore with such a line into `Pack` (a loose file there comes before the
-archive's, as Buka's voices do), the line's block made as long as the
-Russian recording and 0.1 s: its length, its block's end, its two curves'
-last keys, and the chore's own length when the block now ends after it.
-Nothing else changes; the next line keeps its time, so the end of a longer
-line is heard under it (the mouth, timed to English, stops before the
-voice). Chapter 1: 660 lines in 486 chores (8.3 MB), chapter 2: 801 in
-515. Chapters 3-5: their archives' directories are encrypted (Blowfish),
-not read: left as they are. A card written before gets it only by the
-game's install again, or by hand: `python3 chorefit.py /games/monkeyN/Pack`
-with the card made writable (`card-rw begin` ... `card-rw end`); taken
-back by removing `Pack/*.chore` (chapters 1 and 2 of the edition have
-none there; 3-5 have a few of Buka's).
+`chorefit.py` (each chapter's prepare.sh, at the install) has three ways
+(`TOMI_VOICE_FIT`, the manifest's `env =`; `--mode=`):
+
+- `mixed` (the default): each such voice is played faster, its pitch kept
+  (`voicefit.py`: ffmpeg's atempo, a WSOLA; re-encoded as the edition's:
+  Vorbis at its rate and at least its bitrate and a fifth, Speex frames at
+  its mode, the codec's delay taken off), as much as its block needs to end
+  0.03 s before the block's end, 12 % at most (`TOMI_VOICE_LIMIT`); what is
+  still longer gets its time in the chore as `stretch` does. Chapter 1: of
+  572 longer lines in chores 241 fit by speed alone, the other 331 are
+  12 % faster and still 0.31 s longer on average (295 places in 258
+  chores given more time); chapter 2: 294 of 732 (438 left, 0.29 s).
+- `stretch`: only the chores: every chore with such a line copied into
+  `Pack` (a loose file there comes before the archive's, as Buka's voices
+  do), the line's block made as long as the Russian recording and 0.1 s:
+  its length, its block's end, its two curves' last keys, and the chore's
+  own length when the block now ends after it. Nothing else changes; the
+  next line keeps its time, so the end of a longer line is heard under it
+  (the mouth, timed to English, stops before the voice). Chapter 1: 660
+  lines in 486 chores, chapter 2: 801 in 515.
+- `off`: everything of the script's taken back.
+
+A voice made faster is kept as it was in `voicefit/orig/` beside `Pack`
+(the game does not read it); `voicefit/state.txt` names the voices made
+faster and the chores written. Any way can follow any other: it starts
+from the archives and those originals, and writes only what differs
+(again: nothing). On the board (no ffmpeg) `mixed` does what `stretch`
+does and says so; voices made faster before are kept.
+
+Chapters 3-5: the data archive's directory and chunks are encrypted
+(Blowfish), its chores not read; the voices' archive is not, so `mixed`
+makes the voices faster as if each line had a block of its English length
+(as almost all of chapter 1's have), no chore changed; the rest is cut as
+before.
+
+A card written before: the sets are made on the PC and put on it
+(`voicesets.py build SRC_PACK OUT`, then `voicesets.py push HOST OUT
+/games/monkeyN [mode]`: copied to `/data/tomi-voice/monkeyN/` on the
+board, the card's files kept once in `before/`, the set put by
+`voiceset.sh` through card-rw and checked by md5). On the board,
+`/data/tomi-voice/voiceset.sh /data/tomi-voice/monkeyN/<mixed|stretch|off|before>
+/games/monkeyN` switches (the game not running).
 
 ## Settings
 
