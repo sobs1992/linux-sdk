@@ -31,3 +31,14 @@ Russian edition «Головорезы: Корсары XIX века» as install
   perks Q/E (aim farther/closer at sea, super blows boxing), D-pad up/down
   sails up/down (R/F), left/right the perks Ctrl/Alt, F4 the character
   (I). Verified: menus, dialogues by A, the first fight's start.
+- **Mouse as moves (`mouse = relative`, 2026-11-30).** The user: in a sea
+  battle a pointer taken to the screen's edge could not be brought back,
+  the camera turned for ever. The game reads the mouse by DirectInput
+  (EventsLib.dll) and holds the Windows cursor (PiratesLib.dll calls
+  SetCursorPos): bare_app_wine's absolute places then came as moves from
+  the held point, every one again, as in Prince of Persia. With moves as
+  moves (Wine 0025) the menu's pointer goes to the edge and comes back at
+  once (checked on OGU2: menu, the load screen by R1, a dialogue's
+  pointer). Not checked: a sea battle (no save at sea on OGU2). ogu-ctl's
+  wfmove does not place this pointer in this mode (it ran to the corner):
+  test by the stick.
