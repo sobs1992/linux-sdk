@@ -291,23 +291,31 @@ Serious Sam бегает всегда). Кнопки, которые игре н
 | Syberia | курсор на всех стиках и крестовине (правый стик и крестовина медленнее), колеса мыши нет | так же, как в The Book of Unwritten Tales (выбор игрока); колесо в игре ничего не делало |
 
 
-## Звук игр Windows
+## Звук: запас по уровню для кодека GO Ultra
 
-Игры под Wine, играющие через DirectSound (Syberia, «Корсары», Swashbucklers, NFSU и
-другие), смешиваются в `dsound.dll` Wine; на выходе смеси — ограничитель
-(патчи wine-wow64 0030, 0031, 0036). С 0036 (2026-11-29) смесь держится на 3 дБ ниже
-полной шкалы: тише порога звук проходит бит в бит, громкий пик опускается плавно
-(4 мс до пика, возврат за 0,3 с). Причина: на динамике GO Ultra громкие места
-(диалоги и звонок Syberia, ролик «Корсаров», разговоры Swashbucklers) искажались на
-любой громкости, хотя цифра до ЦАП была чистой (замеры — `docs/game-fixes-plan.md`).
-Прежний потолок для одной игры, чтобы сравнить на слух: в её `wine.ini` в начало
-строки `env =` — `WINEDSOUND_LIMIT_CEILING=-0.2` (дБ; убрать — снова −3). Ключи
-`LimitCeiling`, `LimitAhead`, `LimitRelease`, `MixGain` — в
-`HKCU\Software\Wine\DirectSound` или `…\AppDefaults\<игра>.exe\DirectSound`
-(строки `reg =`). Проверка на ПК: `WINE_DSOUND_DIR=<дерево Wine>/dlls/dsound
-scripts/test-dsound-limiter.py` (и `--mutate`). Игры не через DirectSound (The Book of
-Unwritten Tales — OpenAL Soft, свои движки: Serious Sam, DOOM, Героев) этого не
-получают.
+Кодек GO Ultra (RK817) искажает сигнал у полной шкалы при любой громкости (слышно на
+динамике: диалоги и звонок Syberia, ролик «Корсаров», разговоры Swashbucklers; с запасом
+3 дБ искажений нет — проверено ухом пользователя на OGU2). Поэтому всё, что играет в
+устройство, приходит в кодек на 3 дБ тише (×0,708), тихий звук не меняется по форме:
+
+- программы через alsa-lib — `/etc/asound.conf` (`board/ogu/.../rootfs-overlay`): PCM
+  `speaker` (plug → route 0,708 на оба канала → hw карты `ALSA_CARD`/`ALSA_PCM_DEVICE`) и
+  `default` поверх него. Через `default` играют игры Windows (winealsa, в том числе
+  OpenAL Soft у The Book of Unwritten Tales), через `speaker:CARD=c,DEV=d` — SDL-игры
+  (Serious Sam, RTCW, Герои), Half-Life, просмотр медиа: bare_app даёт им это имя;
+- то, что bare_app пишет в устройство сам (звуки интерфейса, звук игр из петли, когда
+  работает маршрут, Doom), — `AUDIO_HEADROOM` в `apps/bare_app/src/platforms/ogu.c`.
+
+Мест два, коэффициент должен совпадать: `scripts/test-asound-conf.py` это проверяет. В
+петлю (трансляция, наушники Bluetooth) звук идёт без ослабления: кодека на том пути
+нет. Аппаратный регулятор SoC до кодека (усиление TDMOUT_B) умеет только −6 дБ и больше.
+
+Игры DirectSound смешиваются в `dsound.dll` Wine; ограничитель смеси (патчи wine-wow64
+0030, 0031, 0036) держит её у −0,2 дБFS, с 0036 мягче (4 мс до пика, возврат 0,3 с).
+Ключи `LimitCeiling`, `LimitAhead`, `LimitRelease`, `MixGain` — в
+`HKCU\Software\Wine\DirectSound` или `…\AppDefaults\<игра>.exe\DirectSound`, для одной
+игры потолок задаётся через `WINEDSOUND_LIMIT_CEILING` в её `env`. Проверка на ПК:
+`WINE_DSOUND_DIR=<дерево Wine>/dlls/dsound scripts/test-dsound-limiter.py` (и `--mutate`).
 
 ## Игры
 

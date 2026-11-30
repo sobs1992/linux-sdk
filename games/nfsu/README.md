@@ -50,10 +50,9 @@ entry.
   sets the game's `MixGain` to -6 dB (HKCU\Software\Wine\AppDefaults\
   Speed.exe\DirectSound), so the limiter seldom acts at all (no sample
   over 31500 in three minutes of racing). The sound is 6 dB quieter than
-  before at the same volume. Since patch 0036 (2026-11-29) every
-  DirectSound game's mix is kept 3 dB under full scale (the limiter's
-  ceiling -3 dB, its ramp 4 ms): MixGain stays, so NFSU's peaks are
-  lower still.
+  before at the same volume. Since 2026-11-30 the GO Ultra plays every
+  program 3 dB under what it plays (the codec's headroom, games/README.md):
+  MixGain stays.
 - **Profile.** The console cannot type a name, so `overlay/save` holds a
   fresh profile "player" (made by the game). The widescreen fix's
   `CustomUserFilesDirectoryInGameDir = save` puts profiles and saved
