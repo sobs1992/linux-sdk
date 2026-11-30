@@ -29,5 +29,22 @@ with ThirteenAG's widescreen fix. `[gun]` in `games/games.manifest`;
   defaults for it (buttons 1-11, reload on a twelfth) do not fit the
   device, and the keyboard keeps every control on one device.
   Verified: walking, the camera, the menus by pointer and R1.
+- **Aim speed** (2026-11-29, the user: "очень медленный прицел"): with
+  wine.ini's cursor_speed 0.8 the right stick turned the camera 25 degrees
+  a second at full tilt (a full turn in 15 s; measured on OGU2 by the
+  minimap's objective marker, 1 s holds). The game's own mouse speed (its
+  options' slider) is kept only in a saved game, and its options are not
+  reachable in a mission. `cursor_speed = 9` in [keys]: 145 degrees a
+  second measured at 6.5, about 180-200 at 9 (the camera follows the stick
+  with some inertia and swings back behind Colton once it is let go, so
+  the figure is rough): a full turn in about 2 s. A light push turns
+  slowly (the stick's curve is the square of the push: half way, ~20
+  degrees a second); the menus' pointer is the same stick.
+- **Sound** (2026-11-29, the user: "нет звука"): on OGU2 the game plays
+  through DirectSound8 to the device in its intro, menus, cutscene and the
+  first mission (measured at the DAC's input, peaks 0.1-0.34). No fault
+  of the game or of Wine was found; a volume step in the first seconds
+  after a game's start made a Windows game play into the unheard loopback
+  until restarted (fixed: bare_app e6c794a, Wine 0037), the likely cause.
 - **Settings.** In the registry (`HKCU\Software\Activision\Gun`); the
   game's own defaults are kept.
