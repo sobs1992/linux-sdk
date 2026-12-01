@@ -49,8 +49,11 @@ Russian edition «Головорезы: Корсары XIX века» as install
   edge of that frame the camera turns that way, faster and faster, and the
   game sets the cursor 7 pixels past that edge every frame (PiratesLib.dll,
   ICannonAim2D: SetCursorPos). Only a move of more than 7 pixels between
-  two frames brings it back in: a mouse's flick. The right stick moves the
-  cursor ~5 pixels a frame, so it never got back. Measured on OGU1 by a
-  Win32 probe in the game's prefix: the cursor held at 647,263 while the
-  camera turned. bare_app_wine's `edge_back` moves it 16 pixels in at once
-  when the stick no longer pushes that way (let go or pushed back).
+  two frames brings it back in: a mouse's flick. The right stick moved the
+  cursor ~5 pixels a frame (cursor_speed 0.8; now 1.6, ~9 a frame at
+  full), so it never got back, and let go the camera turned on. Measured
+  on OGU1 by a Win32 probe in the game's prefix: the cursor held at
+  647,263 while the camera turned. bare_app_wine's `edge_back` moves it in
+  at once, to 16 pixels from where the game put it, when the stick no
+  longer pushes that way (let go or pushed back); see
+  `apps/bare_app/ports/wine/edge_back.h` for which axis counts as held.

@@ -590,7 +590,7 @@ class IniSetOldCard(unittest.TestCase):
     "ini_set", bare_app_wine): on a card written before, the update writes
     its wine.ini and nothing else of the game, and the game's file as
     bare_app_wine gives it agrees with the desktop's mode at once.
-    Pirates of the Caribbean (2026-11-30: 854x480, then 640x480; engine.ini was 800x600
+    Pirates of the Caribbean (854x480 since 2026-11-30, 640x480 for a while; engine.ini was 800x600
     by its install). With $TEST_BARE_APP_WINE (a host build of bare_app_wine)
     also the tree its start makes. Copies in ~/.cache only."""
 
