@@ -217,11 +217,38 @@ static int unhandled(void)
     return result(0, "unhandled", "the write went through");
 }
 
+/* A call through a broken pointer to x86 address 0x200 (Корсары while
+   saving). On Windows the guest's handler gets the access violation; under
+   wowbox64 Box64's translator faults reading the code there, in its own
+   code, and the guest's handlers are not reached (KNOWN). What must hold:
+   the process ends (Wine 0038), it does not hang. Its handler, if it runs,
+   says so and ends the process with 0x77 */
+static LONG CALLBACK bad_jump_veh(EXCEPTION_POINTERS *ep)
+{
+    printf("bad_jump: the guest's handler got %#lx at %p\n", ep->ExceptionRecord->ExceptionCode,
+           ep->ExceptionRecord->ExceptionAddress);
+    fflush(stdout);
+    ExitProcess(0x77);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static int bad_jump(void)
+{
+    void (*volatile target)(void) = (void (*)(void))0x200;
+    AddVectoredExceptionHandler(1, bad_jump_veh);
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    printf("bad_jump: calling 0x200\n");
+    fflush(stdout);
+    target();
+    return result(0, "bad_jump", "the call returned");
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; int (*fn)(void); } tests[] = {
         { "ro_write", ro_write }, { "text_write", text_write }, { "rep_movsd", rep_movsd },
         { "smc", smc }, { "mixed_page", mixed_page }, { "race", race }, { "unhandled", unhandled },
+        { "bad_jump", bad_jump },
     };
     int i;
     if (argc > 1)

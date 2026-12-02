@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Wed, 2 Dec 2026 23:00:00 +0100
+Subject: [PATCH] ntdll: a frame that unwinds to itself ends the dispatch on arm64.
+
+Code without unwind information is unwound as a leaf function: the pc
+becomes the link register, the stack pointer stays. When the link
+register points into that same code, every further unwind gives the same
+frame again and the dispatcher spins at 100% for good instead of
+reporting the exception as unhandled.
+
+On the GO Ultra a 32-bit game under wowbox64 hung so: Корсары (Pirates
+of the Caribbean) called through a broken object to x86 address 0x200
+while saving, Box64's translator faulted reading the code there (a fault
+in Box64's own code, not in a JIT block, so wowbox64 leaves the context
+as it is), and the unwind from LinkNext reached arm64_next, assembly
+without unwind information whose link register points into itself.
+
+virtual_unwind() fails with STATUS_BAD_STACK when an unwind leaves pc,
+sp, fp and lr as they were; the dispatch and RtlUnwindEx treat it as an
+invalid frame: the stack is marked invalid and the search stops, so the
+exception ends up unhandled (the program ends, as on Windows with a
+broken stack) instead of hanging. The same change as Hadron's patch 0055
+(github.com/Broyojo/hadron, pull 203) for the arm64 dispatcher.
+
+---
+--- a/dlls/ntdll/signal_arm64.c
++++ b/dlls/ntdll/signal_arm64.c
+@@ -113,7 +113,7 @@
+ static NTSTATUS virtual_unwind( ULONG type, DISPATCHER_CONTEXT *dispatch, CONTEXT *context )
+ {
+     DISPATCHER_CONTEXT_NONVOLREG_ARM64 *nonvol_regs;
+-    DWORD64 pc = context->Pc;
++    DWORD64 pc = context->Pc, sp = context->Sp, fp = context->Fp, lr = context->Lr;
+     int i;
+ 
+     dispatch->ScopeIndex = 0;
+@@ -134,6 +134,12 @@
+         WARN( "exception data not found for pc %p, lr %p\n", (void *)pc, (void *)context->Lr );
+         return STATUS_INVALID_DISPOSITION;
+     }
++    /* a frame that unwinds to itself would be unwound again the same way forever */
++    if (context->Pc == dispatch->ControlPc && context->Sp == sp && context->Fp == fp && context->Lr == lr)
++    {
++        ERR( "frame at pc %p sp %p does not unwind\n", (void *)dispatch->ControlPc, (void *)sp );
++        return STATUS_BAD_STACK;
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -235,6 +241,11 @@
+     for (;;)
+     {
+         status = virtual_unwind( UNW_FLAG_EHANDLER, &dispatch, &context );
++        if (status == STATUS_BAD_STACK)
++        {
++            rec->ExceptionFlags |= EXCEPTION_STACK_INVALID;
++            break;
++        }
+         if (status != STATUS_SUCCESS) return status;
+ 
+     unwind_done:
+@@ -509,6 +520,11 @@
+     for (;;)
+     {
+         status = virtual_unwind( UNW_FLAG_UHANDLER, &dispatch, &new_context );
++        if (status == STATUS_BAD_STACK)
++        {
++            rec->ExceptionFlags |= EXCEPTION_STACK_INVALID;
++            break;
++        }
+         if (status != STATUS_SUCCESS) raise_status( status, rec );
+ 
+     unwind_done:
