@@ -1,0 +1,114 @@
+From: Sobs <antohasobne@gmail.com>
+Subject: [PATCH] wowbox64: a write fault that is not box64's goes to the guest
+
+BTCpuResetToConsistentState() took every write access violation of guest
+code for box64's own write protection of translated code: it lifted that
+protection and retried the write with NtContinue(). A write to memory the
+guest has made read-only lifted nothing and faulted again, for good: the
+guest's handlers never saw the exception and the program hung with one
+core at 100% (SIGSEGV, then Wine's SIGUSR2 of NtContinue, again and
+again). Корсары (Pirates of the Caribbean) hung so in GEOMETRY.dll: a
+polygon clip ran away and its rep movsd reached the read-only .reloc after
+.data; on Windows the game would end with the access violation.
+
+Retry only when the write can succeed now: after lifting box64's
+protection the page is writable, or box64 protects it again (another
+thread translated code on it meanwhile, the retry comes back here). Both
+are read under the protection lock that every change of box64's
+protection holds. Otherwise the exception goes on like any other: the
+guest's context from the JIT state, then its handlers.
+
+---
+--- a/src/include/os.h
++++ b/src/include/os.h
+@@ -64,6 +64,9 @@
+ void PersonalityAddrLimit32Bit(void);
+ 
+ int IsAddrElfOrFileMapped(uintptr_t addr);
++#ifdef _WIN32
++int IsMemoryWritable(uintptr_t addr);
++#endif
+ const char* GetNativeName(void* p, int lib);
+ const char* GetBridgeName(void* p);
+ // ----------------------------------------------------------------
+--- a/src/os/os_wine.c
++++ b/src/os/os_wine.c
+@@ -198,6 +198,19 @@
+     return 0;
+ }
+ 
++/* Whether the page of addr may be written now, by its protection in Wine
++ * (box64's own write protection is set there too, see mprotect()) */
++int IsMemoryWritable(uintptr_t addr)
++{
++    MEMORY_BASIC_INFORMATION info;
++
++    if (NtQueryVirtualMemory(NtCurrentProcess(), (void*)addr, MemoryBasicInformation, &info, sizeof(info), NULL))
++        return 0;
++    if (info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
++        return 0;
++    return (info.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
++}
++
+ 
+ int IsNativeCall(uintptr_t addr, int is32bits, uintptr_t* calladdress, uint16_t* retn)
+ {
+--- a/src/include/custommem.h
++++ b/src/include/custommem.h
+@@ -144,6 +144,9 @@
+ void protectDBJumpTable(uintptr_t addr, size_t size, void* jump, void* ref);
+ void unprotectDB(uintptr_t addr, size_t size, int mark);    // if mark==0, the blocks are not marked as potentially dirty
+ void neverprotectDB(uintptr_t addr, size_t size, int mark);
++#ifdef _WIN32
++int unprotectDBForWrite(uintptr_t addr);
++#endif
+ int isprotectedDB(uintptr_t addr, size_t size);
+ #endif
+ void* find32bitBlock(size_t size);
+--- a/src/custommem.c
++++ b/src/custommem.c
+@@ -2456,6 +2456,27 @@
+     }
+     UNLOCK_PROT();
+ }
++#ifdef _WIN32
++/* A write of guest code faulted at addr: lift box64's own write protection
++ * of the page (its blocks become dirty) and tell whether the write may be
++ * retried. 1 when the page is writable now, or box64 protects it again
++ * (another thread translated code there meanwhile: the retry faults and
++ * comes back here); 0 when the guest's memory itself is not writable: the
++ * guest's own access violation, for its handlers. Both looked at under the
++ * protection lock, which every change of box64's protection holds, so a
++ * protection being changed by another thread is seen whole. */
++int unprotectDBForWrite(uintptr_t addr)
++{
++    int ret;
++
++    unprotectDB(addr, 1, 1);
++    LOCK_PROT();
++    ret = (rb_get(memprot, addr) & PROT_DYNAREC) || IsMemoryWritable(addr);
++    UNLOCK_PROT();
++    return ret;
++}
++#endif
++
+ // Add the NEVERCLEAN flag for an adress range, mark all block as dirty, and lift write protection if needed
+ void neverprotectDB(uintptr_t addr, size_t size, int mark)
+ {
+--- a/wine/wow64/wowbox64.c
++++ b/wine/wow64/wowbox64.c
+@@ -325,10 +325,11 @@
+         if (rec->NumberParameters == 2 && rec->ExceptionInformation[0] == 1)
+             addr = ULongToPtr(rec->ExceptionInformation[1]);
+ 
+-        if (addr) {
+-            unprotectDB((uintptr_t)addr, 1, 1); // unprotect 1 byte... But then, the whole page will be unprotected
++        /* box64's own protection of translated code: lifted, the write
++         * retried. Any other write fault is the guest's access violation
++         * and goes on to its handlers below (retried, it faulted forever) */
++        if (addr && unprotectDBForWrite((uintptr_t)addr))
+             NtContinue(ctx, FALSE);
+-        }
+     }
+ 
+     dynablock_t* db = FindDynablockFromNativeAddress((void*)ctx->Pc);
