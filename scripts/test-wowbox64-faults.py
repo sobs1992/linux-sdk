@@ -65,16 +65,18 @@ def main():
         res = subprocess.run(ssh + [cmd], capture_output=True, text=True).stdout
         lines = [l for l in res.splitlines() if l.startswith(("PASS", "FAIL", "HANG", "rc=", "bad_jump:"))]
         if name == "bad_jump":
-            # ended, by the guest's handler (0x77) or as an unhandled exception
-            ok = "HANG" not in lines and not any(l.startswith("FAIL") for l in lines) \
-                and "rc=0" not in lines
+            # it made the call and ended: by the guest's handler (0x77) or
+            # as an unhandled exception
+            ok = "bad_jump: calling 0x200" in lines and "HANG" not in lines \
+                and not any(l.startswith("FAIL") for l in lines) and "rc=0" not in lines
         else:
             ok = any(l.startswith("PASS " + name) for l in lines) and "rc=0" in lines \
                 and not any(l.startswith(("FAIL", "HANG")) for l in lines)
         print("%-11s %s   %s" % (name, "ok" if ok else "FAILED", " | ".join(lines)))
         if not ok:
             failed.append(name)
-    subprocess.run(ssh + ["wineserver -k 2>/dev/null; rm -f " + " ".join("/data/wtest/" + e for e in EXES)])
+    subprocess.run(ssh + ["WINEPREFIX=/data/wine/prefix wineserver -k 2>/dev/null; rm -f "
+                          + " ".join("/data/wtest/" + e for e in EXES)])
     if failed:
         sys.exit("test-wowbox64-faults: failed: " + " ".join(failed))
     print("test-wowbox64-faults: all %d passed" % len(names))

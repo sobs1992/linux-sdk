@@ -44,7 +44,7 @@ int main(int argc, char **argv)
     STARTUPINFOA si = { sizeof(si) };
     PROCESS_INFORMATION pi;
     char cmdline[MAX_PATH + 16];
-    DWORD code;
+    DWORD code = 0;
 
     if (argc > 1 && !strcmp(argv[1], "child")) return child();
 
@@ -60,11 +60,16 @@ int main(int argc, char **argv)
         TerminateProcess(pi.hProcess, 1);
         return 1;
     }
-    GetExitCodeProcess(pi.hProcess, &code);
-    /* 2: no executable memory, 3: the code returned: the unwinder never ran */
-    if (code == 2 || code == 3)
+    if (!GetExitCodeProcess(pi.hProcess, &code))
     {
-        printf("FAIL unwind_no_progress: the child did not run the test (exit %lu)\n", code);
+        printf("FAIL unwind_no_progress: GetExitCodeProcess %lu\n", GetLastError());
+        return 1;
+    }
+    /* the access violation, unhandled; anything else (2: no executable
+       memory, 3: the code returned) and the unwinder never ran */
+    if (code != EXCEPTION_ACCESS_VIOLATION)
+    {
+        printf("FAIL unwind_no_progress: the child did not end with the access violation (exit %#lx)\n", code);
         return 1;
     }
     printf("PASS unwind_no_progress: the child ended with %#lx\n", code);

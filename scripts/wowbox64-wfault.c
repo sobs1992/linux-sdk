@@ -62,10 +62,12 @@ static int ro_write(void)
 }
 
 /* A write into the program's own translated code (PAGE_EXECUTE_READ, a
-   mapped image). Box64 keeps such a page as writable (it takes the image's
-   allocation protection, EXECUTE_WRITECOPY) and lifts its protection on the
-   write, so the write goes through without a fault, unlike Windows; 0005
-   leaves that as it is. What must hold: no hang, and a fault, if any,
+   mapped image). wowbox64 does not track the guest's protection (memprot
+   is empty there): a page with translated code counts as read-write-
+   execute, and lifting box64's protection makes it PAGE_EXECUTE_READWRITE,
+   so the write goes through without a fault, unlike Windows. The same for
+   any page with translated code the guest made read-only; 0005 leaves that
+   as it is. What must hold: no hang, and a fault, if any,
    reaches the guest once at that address */
 static int text_write(void)
 {
@@ -147,7 +149,8 @@ static int mixed_page(void)
 }
 
 /* Threads: one runs code on a page, one writes data on it, one rewrites
-   the code; box64 protects and lifts the page all the time. No write may be
+   the code, so box64 protects and lifts the page over and over (a
+   regression guard: it does not show that a race window was hit). No write may be
    lost and no fault may reach the guest */
 static BYTE *race_page;
 static volatile LONG race_stop;

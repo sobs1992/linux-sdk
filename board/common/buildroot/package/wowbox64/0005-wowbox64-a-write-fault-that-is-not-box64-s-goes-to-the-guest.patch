@@ -11,12 +11,15 @@ again). Корсары (Pirates of the Caribbean) hung so in GEOMETRY.dll: a
 polygon clip ran away and its rep movsd reached the read-only .reloc after
 .data; on Windows the game would end with the access violation.
 
-Retry only when the write can succeed now: after lifting box64's
-protection the page is writable, or box64 protects it again (another
-thread translated code on it meanwhile, the retry comes back here). Both
-are read under the protection lock that every change of box64's
-protection holds. Otherwise the exception goes on like any other: the
-guest's context from the JIT state, then its handlers.
+Retry only when the write can succeed now: box64 protected the page
+(then nothing more is asked, as before), or after lifting its protection
+the page is writable, or box64 protects it again (another thread
+translated code on it meanwhile, the retry comes back here). All read
+under the protection lock that every change of box64's protection holds.
+Otherwise the exception goes on like any other: the guest's context from
+the JIT state, then its handlers. The fault address is taken whole
+(ULongToPtr() cut a host address above 4 GB to a guest one); only guest
+memory, below 4 GB, is box64's to retry.
 
 ---
 --- a/src/include/os.h
@@ -67,24 +70,30 @@ guest's context from the JIT state, then its handlers.
  void* find32bitBlock(size_t size);
 --- a/src/custommem.c
 +++ b/src/custommem.c
-@@ -2456,6 +2456,27 @@
+@@ -2456,6 +2456,33 @@
      }
      UNLOCK_PROT();
  }
 +#ifdef _WIN32
 +/* A write of guest code faulted at addr: lift box64's own write protection
 + * of the page (its blocks become dirty) and tell whether the write may be
-+ * retried. 1 when the page is writable now, or box64 protects it again
++ * retried. 1 when box64 protected the page (the usual case, no more to
++ * ask), when the page is writable now, or when box64 protects it again
 + * (another thread translated code there meanwhile: the retry faults and
 + * comes back here); 0 when the guest's memory itself is not writable: the
-+ * guest's own access violation, for its handlers. Both looked at under the
++ * guest's own access violation, for its handlers. Looked at under the
 + * protection lock, which every change of box64's protection holds, so a
 + * protection being changed by another thread is seen whole. */
 +int unprotectDBForWrite(uintptr_t addr)
 +{
 +    int ret;
 +
++    LOCK_PROT();
++    ret = (rb_get(memprot, addr) & PROT_DYNAREC) != 0;
++    UNLOCK_PROT();
 +    unprotectDB(addr, 1, 1);
++    if (ret)
++        return 1;
 +    LOCK_PROT();
 +    ret = (rb_get(memprot, addr) & PROT_DYNAREC) || IsMemoryWritable(addr);
 +    UNLOCK_PROT();
@@ -97,16 +106,26 @@ guest's context from the JIT state, then its handlers.
  {
 --- a/wine/wow64/wowbox64.c
 +++ b/wine/wow64/wowbox64.c
-@@ -325,10 +325,11 @@
+@@ -319,16 +319,19 @@
+ 
+     if (rec->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+         dynablock_t* db = NULL;
+-        void* addr = NULL;
++        uintptr_t addr = 0;
+         uint32_t prot;
+ 
++        /* the whole address: ULongToPtr() cut a host address above 4 GB to
++         * a guest one */
          if (rec->NumberParameters == 2 && rec->ExceptionInformation[0] == 1)
-             addr = ULongToPtr(rec->ExceptionInformation[1]);
+-            addr = ULongToPtr(rec->ExceptionInformation[1]);
++            addr = (uintptr_t)rec->ExceptionInformation[1];
  
 -        if (addr) {
 -            unprotectDB((uintptr_t)addr, 1, 1); // unprotect 1 byte... But then, the whole page will be unprotected
-+        /* box64's own protection of translated code: lifted, the write
-+         * retried. Any other write fault is the guest's access violation
-+         * and goes on to its handlers below (retried, it faulted forever) */
-+        if (addr && unprotectDBForWrite((uintptr_t)addr))
++        /* box64's own protection of translated code (guest memory, below
++         * 4 GB): lifted, the write retried. Any other write fault is an
++         * access violation and goes on below (retried, it faulted forever) */
++        if (addr && addr < 0x100000000ULL && unprotectDBForWrite(addr))
              NtContinue(ctx, FALSE);
 -        }
      }
