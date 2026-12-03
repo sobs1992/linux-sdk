@@ -220,6 +220,20 @@ static int unhandled(void)
     return result(0, "unhandled", "the write went through");
 }
 
+/* No filter and no SetErrorMode, as a game: Wine's own unhandled
+   exception filter must end the process (Wine 0039: no winedbg, which
+   never attaches under wowbox64), not wait for a debugger */
+static int no_handler(void)
+{
+    DWORD old;
+    volatile LONG *p = VirtualAlloc(NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    VirtualProtect((void *)p, 0x1000, PAGE_READONLY, &old);
+    printf("no_handler: writing\n");
+    fflush(stdout);
+    p[0] = 1;
+    return result(0, "no_handler", "the write went through");
+}
+
 /* A call through a broken pointer to x86 address 0x200 (Корсары while
    saving). On Windows the guest's handler gets the access violation; under
    wowbox64 Box64's translator faults reading the code there, in its own
@@ -251,6 +265,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; int (*fn)(void); } tests[] = {
         { "ro_write", ro_write }, { "text_write", text_write }, { "rep_movsd", rep_movsd },
         { "smc", smc }, { "mixed_page", mixed_page }, { "race", race }, { "unhandled", unhandled },
+        { "no_handler", no_handler },
         { "bad_jump", bad_jump },
     };
     int i;

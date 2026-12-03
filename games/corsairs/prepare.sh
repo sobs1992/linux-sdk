@@ -21,6 +21,11 @@ done
 # main thread is the limit, ~50 fps, not the sea's drawing)
 rm -f "$GAME_DIR/MODULES/Techniques/Weather/RadeonSea.sha"
 
+# The game's clip of a polygon by a plane gets a stop: without it a vertex
+# on the plane could make it run through the memory, a hang or a crash at
+# random (geometry-clip.sh tells the whole story)
+sh "$(dirname "$0")/geometry-clip.sh" "$GAME_DIR/MODULES/GEOMETRY.dll"
+
 # The controls for bare_app's gamepad (wine.ini [keys]), in the game's own
 # settings file (options, written by the game: the player's later changes
 # are kept in its copy on /data). The edition's options had the PC

@@ -63,3 +63,28 @@ as at 854x480, nothing stretched (52 fps in the first dialogue).
 Back to 854x480 the same evening: the user looked at 640x480 on OGU2 and
 found its text squashed in width ("он сплющенный по ширине. было лучше").
 854x480 stays; 640x480 is not to be offered again.
+
+## Hangs and crashes at random (December 2026)
+
+Two kinds of fault ended a session at random; neither is the port's.
+- The clip of a polygon by a plane in `MODULES/GEOMETRY.dll` (function
+  0x100016f0) counts the vertices below the plane with one order of the
+  sums and removes those above with another: at the x87's single
+  precision (Direct3D 8's on Windows, Box64's floats) a vertex on the
+  plane can be below by the first and above by the second, and the
+  removal runs through the memory (a write at GEOMETRY.dll+0x1a3d to the
+  page after the DLL's data; OGU2, 2026-12-02 and 12-03). prepare.sh runs
+  `geometry-clip.sh`, which changes 11 bytes so that a polygon left with
+  no vertex is returned as wholly above the plane (0), as the function
+  does when it finds none below; tested on the PC by
+  `scripts/test-corsairs-clip.py` (the unchanged function dies on a
+  vertex found by search, the changed one returns 0; on 1500 random
+  polygons both give the same where the unchanged one ends). A card
+  written before gets it by hand: `sh geometry-clip.sh
+  /games/corsairs/MODULES/GEOMETRY.dll` with the card writable (the
+  original in `/data/sdk-backup/corsairs-geometry/`).
+- A call through a broken object while saving (to x86 0x200): no fix of
+  the game known; Wine 0038 and wowbox64 0005 make it end the game instead
+  of hanging, Wine 0039 shows the error screen at once instead of waiting
+  for winedbg (its window, never seen under bare_app, waited for good).
+  The save being written is lost: save often.

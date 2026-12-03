@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Thu, 3 Dec 2026 22:00:00 +0100
+Subject: [PATCH] kernelbase: no debugger for an unhandled exception unless
+ WINE_AEDEBUG is set.
+
+An unhandled exception starts the AeDebug debugger, winedbg --auto, and
+the program waits for it to attach. On the GO Ultra no one reads its
+report, and under wowbox64 it never attaches: the thread it makes in the
+32-bit program does not start, so the program waits for good. Корсары
+(Pirates of the Caribbean) hung so on OGU2 after wowbox64 0005 passed a
+game's write fault to it: a frozen picture in place of the error screen.
+
+Without WINE_AEDEBUG in the environment the debugger is not started:
+the line "wine: Unhandled ..." is still printed (bare_app's wine-crash
+rule), the filter returns EXCEPTION_EXECUTE_HANDLER and the process ends
+with the exception's code, as on Windows with no debugger set. With
+WINE_AEDEBUG=1 Wine starts the debugger as before.
+
+---
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -544,6 +544,13 @@
+     char buffer[256];
+ 
+     format_exception_msg( epointers, buffer, sizeof(buffer) );
++    if (!GetEnvironmentVariableW( L"WINE_AEDEBUG", NULL, 0 ))
++    {
++        /* no one to debug the program here: it ends */
++        MESSAGE( "wine: %s (thread %04lx), no debugger (WINE_AEDEBUG unset), the process ends\n",
++                 buffer, GetCurrentThreadId() );
++        return FALSE;
++    }
+     MESSAGE( "wine: %s (thread %04lx), starting debugger...\n", buffer, GetCurrentThreadId() );
+ 
+     InitializeObjectAttributes( &attr, &nameW, 0, 0, NULL );
