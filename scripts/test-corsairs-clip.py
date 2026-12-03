@@ -102,6 +102,15 @@ def on_plane(rng, plane):
 def main():
     dll = sys.argv[1] if len(sys.argv) > 1 else DLL
     tmp = tempfile.mkdtemp(prefix="corsairs-clip-")
+    try:
+        test(dll, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("%d failed" % len(failures) if failures else "all passed")
+    sys.exit(1 if failures else 0)
+
+
+def test(dll, tmp):
     exe = os.path.join(tmp, "harness")
     subprocess.run(["gcc", "-m32", "-O2", "-nostdlib", "-static", "-ffreestanding", "-fno-pie",
                     "-no-pie", "-fno-stack-protector", "-o", exe,
@@ -166,9 +175,6 @@ def main():
     p = subprocess.run(["sh", SCRIPT, other], capture_output=True, text=True)
     check(p.returncode == 0 and open(other, "rb").read() == data and "another version" in p.stderr,
           "script: another DLL stays as it is")
-    shutil.rmtree(tmp)
-    print("%d failed" % len(failures) if failures else "all passed")
-    sys.exit(1 if failures else 0)
 
 
 if __name__ == "__main__":

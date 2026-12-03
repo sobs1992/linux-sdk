@@ -69,7 +69,8 @@ def main():
                                                                "no_handler:", "winedbg"))]
         if name == "no_handler":
             # it wrote and ended by Wine's own filter, no debugger left
-            dbg = subprocess.run(ssh + ["pidof winedbg && echo winedbg left || true"],
+            # (Wine names its processes with .exe: winedbg.exe)
+            dbg = subprocess.run(ssh + ["pidof winedbg.exe && echo winedbg left || true"],
                                  capture_output=True, text=True).stdout.strip()
             if dbg:
                 lines.append(dbg.splitlines()[-1])

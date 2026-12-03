@@ -29,6 +29,7 @@
 # Tested by scripts/test-corsairs-clip.py.
 set -e
 f=${1:?usage: geometry-clip.sh GEOMETRY.dll}
+[ -f "$f" ] || { echo "geometry-clip.sh: $f: no such file" >&2; exit 1; }
 
 bytes() {	# OFFSET COUNT: the bytes of $f there, as "3b eb ..."
 	dd if="$f" bs=1 skip=$(($1)) count=$2 2>/dev/null | od -An -tx1 | tr -s ' \n' '  ' | sed 's/^ //; s/ $//'

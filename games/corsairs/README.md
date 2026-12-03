@@ -80,9 +80,10 @@ Two kinds of fault ended a session at random; neither is the port's.
   `scripts/test-corsairs-clip.py` (the unchanged function dies on a
   vertex found by search, the changed one returns 0; on 1500 random
   polygons both give the same where the unchanged one ends). A card
-  written before gets it by hand: `sh geometry-clip.sh
-  /games/corsairs/MODULES/GEOMETRY.dll` with the card writable (the
-  original in `/data/sdk-backup/corsairs-geometry/`).
+  written before gets it by hand (the system's update does not run
+  prepare.sh): with the card writable, copy the original to
+  `/data/sdk-backup/corsairs-geometry/` first, then `sh geometry-clip.sh
+  /games/corsairs/MODULES/GEOMETRY.dll`.
 - A call through a broken object while saving (to x86 0x200): no fix of
   the game known; Wine 0038 and wowbox64 0005 make it end the game instead
   of hanging, Wine 0039 shows the error screen at once instead of waiting
