@@ -1,0 +1,171 @@
+From: OdroidLinux SDK
+Subject: [PATCH] power: reset: odroid-go-ultra: no USB host power when off or asleep
+
+The USB host port's 5 V come from the RK817: its boost (BOOST) and the
+switch behind it (OTG_SWITCH, the usb_host regulator), enable bits 1
+and 2 of POWER_EN_REG(3). A power off sets DEV_OFF on the RK818 only;
+the RK817 is meant to power down by its SLEEP pin, but it does not: it
+keeps its registers across a power off (a value written to LDO1's
+voltage register, unused, read back the same after the next start),
+and with them BOOST and OTG_SWITCH on. A console switched off still has
+5.13 V on the port (FNIRSI tester in the port, powered by it), so a
+Wi-Fi adapter left there drains the battery while the console is off.
+Hibernation ends in the same power off.
+
+Turn both off in the power off handler, before the PMICs are set to
+power off; not on restart, the next kernel turns them on again anyway.
+In a sleep, turn them off in the late phase (after the USB host
+driver's suspend) and back on in the early resume phase. OTG_SWITCH
+may already be off there (its only consumer, usb2_phy1, is powered
+off by the USB drivers' suspend), BOOST is not (always-on); the
+devices in the port come back as newly plugged in, as they did before
+(xHCI reports a root hub that lost power after every resume).
+
+Hibernation: the bits are saved in freeze_late, before the snapshot,
+so the image holds them; restore_early writes them back, because the
+power off left BOOST off while the restored kernel counts it on
+(OTG_SWITCH comes back through the regulator when the PHY restores).
+
+Tested on the board (kernel #82): with OTG_SWITCH cleared by hand the
+tester lost its power at once and came back when set; a power off left
+the port without power (tester dark with USB-C unplugged) and the next
+boot turned it on (POWER_EN_REG(3) = 0x06); s2idle for 20 s (rtc1
+alarm): no power on the port for the sleep, back after it; hibernation:
+no power for the ~10 min off, back after the resume, xHCI present.
+
+---
+--- a/drivers/power/reset/odroid-go-ultra-poweroff.c
++++ b/drivers/power/reset/odroid-go-ultra-poweroff.c
+@@ -49,13 +49,64 @@
+  * reset follows as usual.
+  */
+ 
++/*
++ * The USB host port's 5 V: the RK817 boost (BOOST) and the switch behind
++ * it (OTG_SWITCH, the usb_host regulator). Their enable bits sit in
++ * POWER_EN_REG(3), each with a write enable four bits up. A power off
++ * leaves both on: the RK817 keeps them across it (measured: 5.13 V on the
++ * port of a console switched off), so a device left in the port drains the
++ * battery for as long as the console is off. Their regulator-state-mem
++ * settings apply only to a deep suspend with the RK817 in its sleep state,
++ * which this board never reaches.
++ */
++#define USB_HOST_POWER_BITS	(BIT(1) | BIT(2))
++#define USB_HOST_POWER_WRITE(bits)	((bits) << 4)
++
+ struct odroid_go_ultra_poweroff_data {
+ 	struct device *dev;
+ 	struct device *rk817;
+ 	struct device *rk818;
+ 	struct gpio_desc *sleep;
++	/* The USB host power bits found on before a sleep or the hibernation image */
++	unsigned int usb_host_power;
+ };
+ 
++/* Turn the USB host power bits in @on on and the others of the two off */
++static int odroid_go_ultra_usb_host_power(struct odroid_go_ultra_poweroff_data *poweroff_data,
++					  unsigned int on)
++{
++	struct regmap *rk817 = dev_get_regmap(poweroff_data->rk817, NULL);
++	int ret;
++
++	if (!rk817)
++		return -EINVAL;
++
++	ret = regmap_write(rk817, RK817_POWER_EN_REG(3),
++			   USB_HOST_POWER_WRITE(USB_HOST_POWER_BITS) | (on & USB_HOST_POWER_BITS));
++	if (ret)
++		dev_err(poweroff_data->dev, "failed to switch the USB host power\n");
++	return ret;
++}
++
++/* Which of the USB host power bits are on, saved for a resume */
++static int odroid_go_ultra_save_usb_host_power(struct odroid_go_ultra_poweroff_data *poweroff_data)
++{
++	struct regmap *rk817 = dev_get_regmap(poweroff_data->rk817, NULL);
++	unsigned int val;
++	int ret;
++
++	if (!rk817)
++		return -EINVAL;
++
++	ret = regmap_read(rk817, RK817_POWER_EN_REG(3), &val);
++	if (ret) {
++		dev_err(poweroff_data->dev, "failed to read the USB host power\n");
++		return ret;
++	}
++	poweroff_data->usb_host_power = val & USB_HOST_POWER_BITS;
++	return 0;
++}
++
+ /*
+  * GPIOAO_4 goes to the RK817 SLEEP pin; no device tree user, Linux finds it
+  * as an input, low. The Amlogic BL30 of this board (Hardkernel's
+@@ -136,6 +187,9 @@
+ 
+ static int odroid_go_ultra_poweroff_prepare(struct sys_off_data *data)
+ {
++	/* Power off the port first; a failure here does not stop the power off */
++	odroid_go_ultra_usb_host_power(data->cb_data, 0);
++
+ 	return notifier_from_errno(odroid_go_ultra_pmics_off(data->cb_data, DEV_OFF,
+ 							     "power off"));
+ }
+@@ -239,8 +293,57 @@
+ 	return 0;
+ }
+ 
++/*
++ * The USB host port has no power in a sleep either. In the late phase,
++ * after the USB host driver's suspend and before its resume: the devices
++ * in the port come back as plugged in anew.
++ */
++static int odroid_go_ultra_poweroff_suspend_late(struct device *dev)
++{
++	struct odroid_go_ultra_poweroff_data *poweroff_data = dev_get_drvdata(dev);
++
++	poweroff_data->usb_host_power = 0;
++	if (odroid_go_ultra_save_usb_host_power(poweroff_data))
++		return 0;	/* leave the port as it is, the sleep goes on */
++	/*
++	 * A failed write may still have reached the PMIC: the saved bits stay,
++	 * resume_early writes them back whatever happened here.
++	 */
++	if (poweroff_data->usb_host_power)
++		odroid_go_ultra_usb_host_power(poweroff_data, 0);
++	return 0;
++}
++
++/*
++ * After a sleep, and after the hibernation image is back: a power off
++ * from the image (hibernation) left the port off while the restored
++ * kernel counts it on. The bits are saved in freeze_late, which runs
++ * before the snapshot is taken, so the image holds them.
++ */
++static int odroid_go_ultra_poweroff_resume_early(struct device *dev)
++{
++	struct odroid_go_ultra_poweroff_data *poweroff_data = dev_get_drvdata(dev);
++
++	if (poweroff_data->usb_host_power)
++		odroid_go_ultra_usb_host_power(poweroff_data, poweroff_data->usb_host_power);
++	return 0;
++}
++
++static int odroid_go_ultra_poweroff_freeze_late(struct device *dev)
++{
++	struct odroid_go_ultra_poweroff_data *poweroff_data = dev_get_drvdata(dev);
++
++	poweroff_data->usb_host_power = 0;
++	odroid_go_ultra_save_usb_host_power(poweroff_data);
++	return 0;
++}
++
+ static const struct dev_pm_ops odroid_go_ultra_poweroff_pm_ops = {
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(NULL, odroid_go_ultra_poweroff_resume_noirq)
++	.suspend_late = odroid_go_ultra_poweroff_suspend_late,
++	.resume_early = odroid_go_ultra_poweroff_resume_early,
++	.freeze_late = odroid_go_ultra_poweroff_freeze_late,
++	.restore_early = odroid_go_ultra_poweroff_resume_early,
+ };
+ 
+ static struct platform_device *pdev;
