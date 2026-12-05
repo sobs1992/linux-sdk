@@ -26,6 +26,11 @@ rm -f "$GAME_DIR/MODULES/Techniques/Weather/RadeonSea.sha"
 # random (geometry-clip.sh tells the whole story)
 sh "$(dirname "$0")/geometry-clip.sh" "$GAME_DIR/MODULES/GEOMETRY.dll"
 
+# Two greetings with every sound commented out (Pepin Bertillon's and
+# Caminero's) get them back: the game ends when such a character greets
+# the player (greetings-fix.sh tells the whole story)
+sh "$(dirname "$0")/greetings-fix.sh" "$r/INI/ALIASES/Greetings_alias.ini"
+
 # The controls for bare_app's gamepad (wine.ini [keys]), in the game's own
 # settings file (options, written by the game: the player's later changes
 # are kept in its copy on /data). The edition's options had the PC

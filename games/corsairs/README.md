@@ -89,3 +89,21 @@ Two kinds of fault ended a session at random; neither is the port's.
   of hanging, Wine 0039 shows the error screen at once instead of waiting
   for winedbg (its window, never seen under bare_app, waited for good).
   The save being written is lost: save often.
+
+## A crash at a greeting (2026-12-05)
+
+OGU2 ended the game twice in the Quebradas Costillas port, the second time
+41 s after loading the save made there: "page fault on read access to
+FFFFFF00 at address 065D53F7", i.e. `MODULES/SoundService.dll`+0x53f7 (the
+module's place read from the running game's /proc/PID/maps). Not the card:
+the DLL read the same as lab/games after dropping the caches. Two sections
+of `RESOURCE/INI/ALIASES/Greetings_alias.ini`, `[Gr_Pepin Bertillon]` (the
+"Hitman" quest's mark, put in QC_port by the quest) and `[Gr_Caminero]`
+(Ermegildo Caminero, Isla Muelle), have all their `name =` lines commented
+out; the sound service's pick from such an alias returns 0xFFFFFF00 for the
+file name and the strcat after it faults (the edition's own bug, on Windows
+too). prepare.sh runs `greetings-fix.sh`, which uncomments the `name =`
+lines of a section that has none (the voices other characters of the file
+use). A card written before gets it by hand, like geometry-clip.sh: the
+original to `/data/sdk-backup/corsairs-greetings/`, the card writable,
+`sh greetings-fix.sh /games/corsairs/RESOURCE/INI/ALIASES/Greetings_alias.ini`.
