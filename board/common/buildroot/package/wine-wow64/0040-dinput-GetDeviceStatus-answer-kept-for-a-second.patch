@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Sun, 6 Dec 2026 21:00:00 +0100
+Subject: [PATCH] dinput: GetDeviceStatus's answer kept for a second per
+ device.
+
+GetDeviceStatus makes the device to see whether it is there and releases
+it, and a keyboard's making asks the name of every key
+(dinput_device_init_device_format -> NtUserGetKeyNameText). Brutal Legend
+asks so before each input it reads: on the GO Ultra its main thread was
+91% busy, every stack taken of it (3 of 3) in keyboard_create_device
+under GetDeviceStatus. With the answer kept for a second per device GUID
+the main thread is 35% busy and waits for the renderer.
+
+A device plugged in or out is seen up to a second later.
+
+---
+--- a/dlls/dinput/dinput.c
++++ b/dlls/dinput/dinput.c
+@@ -219,23 +219,86 @@
+     return DI_OK;
+ }
+ 
++/* GetDeviceStatus makes the device to see whether it is there, and a
++ * keyboard's making asks the name of every key (NtUserGetKeyNameText).
++ * Brutal Legend asks so for each input it reads: its main thread spent
++ * most of a frame making keyboards. The answer is kept for a second per
++ * device (a device plugged in or out is seen up to a second later). */
++#define STATUS_CACHE_SIZE 8
++#define STATUS_CACHE_MS 1000
++static struct
++{
++    GUID guid;
++    HRESULT hr;
++    DWORD tick;
++    BOOL used;
++} status_cache[STATUS_CACHE_SIZE];
++static SRWLOCK status_cache_lock = SRWLOCK_INIT;
++
++static BOOL status_cache_get( const GUID *guid, DWORD now, HRESULT *hr )
++{
++    BOOL found = FALSE;
++    int i;
++
++    AcquireSRWLockExclusive( &status_cache_lock );
++    for (i = 0; i < STATUS_CACHE_SIZE; i++)
++    {
++        if (!status_cache[i].used || !IsEqualGUID( &status_cache[i].guid, guid )) continue;
++        if (now - status_cache[i].tick < STATUS_CACHE_MS)
++        {
++            *hr = status_cache[i].hr;
++            found = TRUE;
++        }
++        break;
++    }
++    ReleaseSRWLockExclusive( &status_cache_lock );
++    return found;
++}
++
++static void status_cache_put( const GUID *guid, DWORD now, HRESULT hr )
++{
++    int i, slot = 0;
++
++    AcquireSRWLockExclusive( &status_cache_lock );
++    for (i = 0; i < STATUS_CACHE_SIZE; i++)
++    {
++        if (status_cache[i].used && IsEqualGUID( &status_cache[i].guid, guid )) { slot = i; break; }
++        /* else the first free slot, or the oldest one */
++        if (!status_cache[i].used)
++        {
++            if (status_cache[slot].used) slot = i;
++        }
++        else if (status_cache[slot].used && now - status_cache[i].tick > now - status_cache[slot].tick)
++            slot = i;
++    }
++    status_cache[slot].guid = *guid;
++    status_cache[slot].hr = hr;
++    status_cache[slot].tick = now;
++    status_cache[slot].used = TRUE;
++    ReleaseSRWLockExclusive( &status_cache_lock );
++}
++
+ static HRESULT WINAPI dinput7_GetDeviceStatus( IDirectInput7W *iface, const GUID *guid )
+ {
+     struct dinput *impl = impl_from_IDirectInput7W( iface );
+     HRESULT hr;
+     IDirectInputDeviceW *device;
++    DWORD now;
+ 
+     TRACE( "iface %p, guid %s.\n", iface, debugstr_guid( guid ) );
+ 
+     if (!guid) return E_POINTER;
+     if (!impl->dwVersion) return DIERR_NOTINITIALIZED;
+ 
+-    hr = IDirectInput_CreateDevice( iface, guid, &device, NULL );
+-    if (hr != DI_OK) return DI_NOTATTACHED;
++    now = GetTickCount();
++    if (status_cache_get( guid, now, &hr )) return hr;
+ 
+-    IUnknown_Release( device );
++    hr = IDirectInput_CreateDevice( iface, guid, &device, NULL );
++    if (hr != DI_OK) hr = DI_NOTATTACHED;
++    else IUnknown_Release( device );
+ 
+-    return DI_OK;
++    status_cache_put( guid, now, hr );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI dinput7_RunControlPanel( IDirectInput7W *iface, HWND owner, DWORD flags )
