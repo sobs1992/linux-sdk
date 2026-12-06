@@ -675,6 +675,9 @@ exclude = webcache.zip
 exclude = support.ico
 exclude = gog.ico
 exclude = *.lnk
+; the voices of the other languages (~1.9 GB): the game speaks English, its text
+; is Russian; checked on OGU2 2026-12-07 without them
+exclude = BrutalLegend_French BrutalLegend_German BrutalLegend_Spanish BrutalLegend_Italian
 overlay = games/brutal-legend/overlay
 ; Eddie Riggs, GOG's icon of the game
 cover = lab/games/Brutal Legend/goggame-1207659253.ico
