@@ -37,15 +37,16 @@ for f in "$s" "$c"; do
 	[ -f "$f" ] || { echo "cheats.sh: $f: no such file" >&2; exit 1; }
 done
 
-# change FILE AWK-PROGRAM: in place (cat >, the file keeps its owner and
-# mode) when the program printed the anchor's change ("done" to stderr)
+# change FILE MARK AWK-PROGRAM: in place (cat >, the file keeps its owner
+# and mode) when the program printed the anchor's change ("done" to
+# stderr); a file with MARK is left as it is
 change() {
 	f=$1; tmp=$f.cheats.$$
-	if grep -q "SDK cheats" "$f"; then
+	if grep -q "$2" "$f"; then
 		echo "cheats.sh: $f: has the cheats already"
 		return 0
 	fi
-	awk "$2" "$f" > "$tmp" 2> "$tmp.log" || { cat "$tmp.log" >&2; rm -f "$tmp" "$tmp.log"; exit 1; }
+	awk "$3" "$f" > "$tmp" 2> "$tmp.log" || { cat "$tmp.log" >&2; rm -f "$tmp" "$tmp.log"; exit 1; }
 	if ! grep -q '^done$' "$tmp.log"; then
 		rm -f "$tmp" "$tmp.log"
 		echo "cheats.sh: $f: the line to change is not there, left as it is" >&2
@@ -56,7 +57,7 @@ change() {
 	echo "cheats.sh: $f: changed"
 }
 
-change "$s" '
+change "$s" "SDK cheats" '
 { print }
 /^[ \t]*if \(ControlName == "Help"\) RunHelpChooser\(\);\r?$/ && !n++ {
 	print "\t// SDK cheats: the keys of controls\\init_pc.c to ProcessCheat\r"
@@ -72,11 +73,23 @@ change "$s" '
 	print "done" > "/dev/stderr"
 }'
 
-change "$c" '
-/CI_CreateAndSetControls\( *"", *"Immortal"/ { next }
-/^[ \t]*\/\/CI_CreateAndSetControls\( "", "Dump"/ && !n++ {
-	print "\t// SDK cheats (seadogs.c ProcessCheat), keys of an external keyboard:\r"
-	print "\t// Y, F5..F9 (Windows key codes 116..120, not in ExternInitKeyCodes)\r"
+# The keys at the end of ExternControlsInit, after every control of the
+# game: CreateControl numbers the controls in the order they are made, and
+# a saved game keeps the game's objControlsState (map.controls: name ->
+# number) of its time. Made first (the version of 2026-12-06 afternoon),
+# they moved every control of the game by six: after loading a game saved
+# before, the numbers pointed at other controls (OGU2: at sea the ship
+# turned round by itself, A's commands did nothing). Made last, every
+# control of the game keeps its number. A file of that first version (or
+# with a key "Immortal" put in by hand) loses those lines first.
+change "$c" "SDK cheats, after" '
+/\/\/ SDK cheats \(seadogs.c ProcessCheat\)/ { next }
+/\/\/ Y, F5\.\.F9 \(Windows key codes/ { next }
+/CI_CreateAndSetControls\( *"", *"(Immortal|Gold|Skill|Reputation|Encounters|ShotGun)"/ { next }
+/^\/\/ Teleport\r?$/ && !n++ {
+	print "\t// SDK cheats, after every control of the game (seadogs.c ProcessCheat):\r"
+	print "\t// keys of an external keyboard, Y and F5..F9 (Windows key codes\r"
+	print "\t// 116..120, not in ExternInitKeyCodes)\r"
 	print "\tCI_CreateAndSetControls( \"\", \"Immortal\", CI_GetKeyCode(\"KEY_Y\"), 0, false );\r"
 	print "\tCI_CreateAndSetControls( \"\", \"Gold\", 116, 0, false );\r"
 	print "\tCI_CreateAndSetControls( \"\", \"Skill\", 117, 0, false );\r"

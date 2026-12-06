@@ -134,7 +134,12 @@ fire, collisions with ships and rocks) returns for an immortal character.
 The crew, the sails and the masts still take damage (the user wanted the
 hull only, 2026-12-06). F5..F9 are not in
 the game's key names (they stop at F4, then F11 F12): their Windows codes
-116..120. A card written before gets it by hand, like geometry-clip.sh:
+116..120. The keys are made last in `ExternControlsInit`: the engine
+numbers the controls in the order they are made and a saved game keeps
+the game's `objControlsState` (name -> number) of its time, so keys made
+first moved every control of the game and an older save pointed at other
+controls (OGU2, the first version: at sea the ship turned round by
+itself, A's commands did nothing). A card written before gets it by hand, like geometry-clip.sh:
 `seadogs.c` and `CONTROLS/init_pc.c` to `/data/sdk-backup/corsairs-cheats/`,
 the card writable, `sh cheats.sh /games/corsairs/PROGRAM`; the game sees it
 at its next start (it compiles its scripts then).
