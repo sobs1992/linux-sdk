@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Sun, 6 Dec 2026 23:10:00 +0100
+Subject: [PATCH] wowbox64: BOX64_DYNAREC_PERFMAP under WoW64.
+
+perf shows the dynarec's code as "[JIT] tid N" with no names. Box64 writes
+/tmp/perf-<pid>.map for perf, but under WoW64 the key was not read (wine 0
+in env.h) and writePerfMap was empty (no open()/write() in a PE library).
+
+The map is written through ntdll into /data/wowbox64-perf-<Windows pid>.map
+(tmpfs /tmp is memory and the map grows to tens of MB: 56 MB for Brutal
+Legend's first level), one line a translated x86 instruction: native
+start, size and the x86 address, hexadecimal. Linked as /tmp/perf-<Linux
+pid>.map, perf report names [JIT] samples by x86 addresses; the process's
+maps give the module and llvm-addr2line on the build's PE file the function
+(games/brutal-legend/README.md).
+
+---
+--- a/src/include/env.h
++++ b/src/include/env.h
+@@ -67,7 +67,7 @@
+     BOOLEAN(BOX64_DYNAREC_NATIVEFLAGS, dynarec_nativeflags, 1, 1, 1)             \
+     STRING(BOX64_DYNAREC_NOHOSTEXT, dynarec_nohostext, 0, 0)                     \
+     INTEGER(BOX64_DYNAREC_PAUSE, dynarec_pause, 0, 0, 3, 1, 2)                   \
+-    BOOLEAN(BOX64_DYNAREC_PERFMAP, dynarec_perf_map, 0, 0, 0)                    \
++    BOOLEAN(BOX64_DYNAREC_PERFMAP, dynarec_perf_map, 0, 1, 0)                    \
+     INTEGER(BOX64_DYNAREC_SAFEFLAGS, dynarec_safeflags, 1, 0, 2, 1, 2)           \
+     INTEGER(BOX64_DYNAREC_STRONGMEM, dynarec_strongmem, 0, 0, 4, 1, 3)           \
+     BOOLEAN(BOX64_DYNAREC_TBB, dynarec_tbb, 1, 0, 0)                             \
+--- a/src/include/perfmap.h
++++ b/src/include/perfmap.h
+@@ -2,6 +2,9 @@
+ #ifndef __PERFMAP_H__
+ #define __PERFMAP_H__
+ 
++#ifdef _WIN32
++int openPerfMap(void);
++#endif
+ void writePerfMap(uintptr_t func_addr, uintptr_t code_addr, size_t code_size, const char* inst_name);
+ 
+ #endif // __PERFMAP_H__
+\ No newline at end of file
+--- a/src/os/perfmap.c
++++ b/src/os/perfmap.c
+@@ -26,5 +26,59 @@
+     (void)!write(BOX64ENV(dynarec_perf_map_fd), pbuf, strlen(pbuf));
+ }
+ #else
+-void writePerfMap(uintptr_t func_addr, uintptr_t code_addr, size_t code_size, const char* inst_name) { }
++/* WoW64 (wowbox64.dll, a PE library): no open()/write(), so the map goes
++ * through ntdll into /data/wowbox64-perf-<Windows pid>.map, one line a
++ * translated x86 instruction: its native start, its size and its x86 address
++ * (hexadecimal). Not /tmp: tmpfs, and the map grows to tens of MB. Copy it
++ * to /tmp/perf-<the Linux pid>.map for perf report to name [JIT] samples
++ * by their x86 addresses. */
++#include <windows.h>
++#include <winternl.h>
++#include <ntstatus.h>
++
++NTSTATUS NTAPI NtWriteFile(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG,
++                           PLARGE_INTEGER, PULONG);
++
++static HANDLE perfmap_file = INVALID_HANDLE_VALUE;
++
++int openPerfMap(void)
++{
++    char path[64];
++    WCHAR wpath[64];
++    UNICODE_STRING name;
++    OBJECT_ATTRIBUTES attr;
++    IO_STATUS_BLOCK io;
++    PROCESS_BASIC_INFORMATION pbi = { 0 };
++    int i;
++
++    NtQueryInformationProcess((HANDLE)-1, ProcessBasicInformation, &pbi, sizeof(pbi), NULL);
++    snprintf(path, sizeof(path), "\\??\\unix\\data\\wowbox64-perf-%lu.map",
++             (unsigned long)pbi.UniqueProcessId);
++    for (i = 0; path[i] && i < 63; i++) wpath[i] = path[i];
++    wpath[i] = 0;
++    RtlInitUnicodeString(&name, wpath);
++    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
++    if (NtCreateFile(&perfmap_file, FILE_APPEND_DATA | SYNCHRONIZE, &attr, &io, NULL,
++                     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OVERWRITE_IF,
++                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0) != STATUS_SUCCESS) {
++        perfmap_file = INVALID_HANDLE_VALUE;
++        printf_log(LOG_NONE, "BOX64_DYNAREC_PERFMAP: cannot create %s\n", path);
++        return -1;
++    }
++    printf_log(LOG_INFO, "BOX64_DYNAREC_PERFMAP: %s\n", path);
++    return 0;
++}
++
++void writePerfMap(uintptr_t func_addr, uintptr_t code_addr, size_t code_size, const char* inst_name)
++{
++    char pbuf[64];
++    IO_STATUS_BLOCK io;
++    int len;
++
++    (void)inst_name;
++    if (perfmap_file == INVALID_HANDLE_VALUE) return;
++    len = snprintf(pbuf, sizeof(pbuf), "%llx %llx %llx\n", (unsigned long long)code_addr,
++                   (unsigned long long)code_size, (unsigned long long)func_addr);
++    NtWriteFile(perfmap_file, NULL, NULL, NULL, &io, pbuf, len, NULL, NULL);
++}
+ #endif
+\ No newline at end of file
+--- a/src/tools/env.c
++++ b/src/tools/env.c
+@@ -13,6 +13,7 @@
+ 
+ #include "os.h"
+ #include "env.h"
++#include "perfmap.h"
+ #include "custommem.h"
+ #include "khash.h"
+ #include "debug.h"
+@@ -283,6 +284,10 @@
+     if(box64env.skipcpu)
+         cpumask_apply(box64env.skipcpu, box64env.maxcpu);
+ 
++#ifdef _WIN32
++    if (box64env.dynarec_perf_map)
++        SET_BOX64ENV(dynarec_perf_map_fd, openPerfMap());
++#endif
+ #ifndef _WIN32
+     if (box64env.dynarec_perf_map) {
+         char pathname[32];

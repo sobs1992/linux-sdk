@@ -49,6 +49,24 @@ Mesa 27% (`panfrost_emit_const_buf`, the BO cache, `panfrost_draw_vbo`),
 the kernel 17% (panfrost's job submits: a reservation and a fence per BO).
 No gain: Box64 `SAFEFLAGS=0 FASTNAN=1 FASTROUND=1`.
 
+### The emulated WineD3D, by name
+
+wowbox64 patch 0006 writes Box64's perf map under WoW64:
+`BOX64_DYNAREC_PERFMAP=1` in `env`, then on the device
+`ln -s /data/wowbox64-perf-<Windows pid>.map /tmp/perf-<pid>.map`, `perf
+record -e cpu-clock -t <wined3d_cs tid>`, `perf report --sort sym --dsos
+"[JIT] tid <pid>"`: the samples are named by x86 addresses; the process's
+`maps` give the module, `llvm-addr2line -f` on the build's PE file
+(`dlls/<name>/i386-windows/`, at ImageBase + offset) the function. The map
+slows the dynarec's compiling and grows to ~56 MB: off in the recipe.
+
+2026-12-06, the first level, `wined3d_cs` (JIT 48% of it): wined3d.dll
+31.6%, ucrtbase 7.1% (`memmove` 5.9%), opengl32 2.9%; the top WineD3D
+functions `shader_glsl_load_constants_f` 3.6%, `draw_primitive` 2.3%,
+`shader_glsl_apply_draw_state` 1.2%, `gl_cache_glUniform4fv` 1.1%, then a
+long tail under 1% each: the cost is per draw and per shader constant, no
+one place to fix.
+
 `prefs.sav` is `FPFD`, a zero word, the length of the text after the 12
 bytes, then `GameOptions{...}`: an edit that changes the length must
 change that word.
