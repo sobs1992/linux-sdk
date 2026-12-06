@@ -630,6 +630,32 @@ run = games/cod2/prepare.sh
 cover = lab/games/CoD2/cod.bmp
 cover_crop = fit
 
+[nolf2]
+detect = NOLF2.exe | Lithtech.exe
+; No One Lives Forever 2: A Spy in H.A.R.M.'s Way (2002, Monolith, LithTech),
+; the Russian edition as installed with the 1.3 patch and Wobak's
+; widescreen patch. The overlay starts Lithtech.exe by the launcher's own
+; command line at 854x480 (NOLF2.exe, Sierra's launcher, offers to install the
+; game: the registry has no install keys) and lays the gamepad out
+; (games/nolf2/README.md). Without the installer's files, Sierra's updater,
+; the stand-alone server and the web links.
+source = lab/games/NOLF2
+exclude = Setup.exe
+exclude = Setup.ini
+exclude = setup.*
+exclude = data1.*
+exclude = layout.bin
+exclude = SierraUp*
+exclude = SierraVn.cfg
+exclude = NOLF2Srv.exe
+exclude = serverreadme.txt
+exclude = *.url
+overlay = games/nolf2/overlay
+run = games/nolf2/prepare.sh
+; the title and the scope of the main menu (a square made from two screenshots)
+cover = games/nolf2/cover-source.png
+cover_crop = center
+
 [swash]
 detect = Swashbucklers.exe
 ; Swashbucklers: Blue vs. Grey (2007), 1C's Russian edition «Головорезы:
