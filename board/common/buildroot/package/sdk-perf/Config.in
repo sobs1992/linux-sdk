@@ -1,0 +1,15 @@
+config BR2_PACKAGE_SDK_PERF
+	bool "sdk-perf"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_STATIC_LIBS # elfutils
+	depends on BR2_USE_WCHAR # elfutils
+	select BR2_PACKAGE_ELFUTILS
+	select BR2_PACKAGE_ZLIB
+	help
+	  Linux's perf from the SDK's own kernel tree (src/linux,
+	  tools/perf): the kernel is not Buildroot's, so Buildroot's
+	  linux-tools cannot make it. With elfutils for the symbols and
+	  DWARF unwinding (perf record --call-graph dwarf); without
+	  libtraceevent, Python, Perl and the TUI. For profiling games
+	  on the device (Box64's dynarec code by BOX64_DYNAREC_PERFMAP=1
+	  and /tmp/perf-PID.map).
