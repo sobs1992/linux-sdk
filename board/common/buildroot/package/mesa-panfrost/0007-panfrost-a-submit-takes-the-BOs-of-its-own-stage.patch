@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Sun, 6 Dec 2026 23:50:00 +0100
+Subject: [PATCH] panfrost: a submit takes the BOs of its own stage.
+
+A batch goes to the kernel as two submits, the vertex/tiler chain and the
+fragment job, and both took every resource BO of the batch. The kernel
+looks up, locks, waits for and fences each BO of a submit: in Brutal
+Legend it was 17% of the render thread (wined3d_cs), ~30 batches a frame,
+~40 resources a submit, of them ~25 used by the vertex/tiler stage only
+and ~14 by the fragment stage only (PAN_BO_ACCESS_VERTEX_TILER/FRAGMENT,
+which the batch records with each BO). Each submit now takes the resources
+of its stage; a BO with no stage recorded goes to both, as do the pools'
+BOs, the tiler heap and the sample positions. The BOs' gpu_access is
+updated for all of them as before. 15.5 -> 16.2 fps.
+
+---
+--- a/src/gallium/drivers/panfrost/pan_jm.c
++++ b/src/gallium/drivers/panfrost/pan_jm.c
+@@ -126,23 +126,32 @@
+    pan_bo_access *flags = util_dynarray_begin(&batch->bos);
+    unsigned end_bo = util_dynarray_num_elements(&batch->bos, pan_bo_access);
+ 
++   /* Only the resources this submit's jobs use: the vertex/tiler chain's or
++    * the fragment job's (the batch's BOs carry the stages that use them).
++    * The kernel looks up, locks, waits for and fences every BO of a submit:
++    * with the whole batch's BOs in both submits it was 17% of Brutal
++    * Legend's render thread (~40 resources a submit, about half of them
++    * used by the other stage only). A BO marked with no stage goes to both;
++    * the pools' and the tiler heap's go to both as before. */
++   pan_bo_access stage = (reqs & PANFROST_JD_REQ_FS) ? PAN_BO_ACCESS_FRAGMENT
++                                                     : PAN_BO_ACCESS_VERTEX_TILER;
++   const pan_bo_access stages = PAN_BO_ACCESS_VERTEX_TILER | PAN_BO_ACCESS_FRAGMENT;
++
+    for (int i = 0; i < end_bo; ++i) {
+       if (!flags[i])
+          continue;
+ 
+-      assert(submit.bo_handle_count < batch->num_bos);
+-      bo_handles[submit.bo_handle_count++] = i;
+-
+-      /* Update the BO access flags so that panfrost_bo_wait() knows
+-       * about all pending accesses.
+-       * We only keep the READ/WRITE info since this is all the BO
+-       * wait logic cares about.
+-       * We also preserve existing flags as this batch might not
+-       * be the first one to access the BO.
+-       */
++      /* Update the BO access flags so that panfrost_bo_wait() knows about
++       * all pending accesses, whichever submit takes the BO. */
+       struct panfrost_bo *bo = pan_lookup_bo(dev, i);
+ 
+       bo->gpu_access |= flags[i] & (PAN_BO_ACCESS_RW);
++
++      if ((flags[i] & stages) && !(flags[i] & stage))
++         continue;
++
++      assert(submit.bo_handle_count < batch->num_bos);
++      bo_handles[submit.bo_handle_count++] = i;
+    }
+ 
+    panfrost_pool_get_bo_handles(&batch->pool,

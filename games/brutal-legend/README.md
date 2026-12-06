@@ -43,6 +43,11 @@ are in the device's memory either way.
    `ambmeshCullingScale` 3, `meshLODScale` 0.75, `shadowRangeScale` 0.5;
    the defaults are in `BuddhaDefault.cfg`).
 
+5. **Submits with fewer BOs** (Mesa patch 0007): each of a batch's two
+   submits (vertex/tiler, fragment) took all ~40 resource BOs of the batch;
+   the kernel locks and fences each. Each now takes its stage's: 15.5 ->
+   16.2 fps (with the shorter detail ranges of the card's test Buddha.cfg).
+
 Now `wined3d_cs` is 100% busy (perf, cpu-clock): emulated WineD3D 46%
 (`[JIT]`: wowbox64 writes no perf map, so its functions are not named),
 Mesa 27% (`panfrost_emit_const_buf`, the BO cache, `panfrost_draw_vbo`),
