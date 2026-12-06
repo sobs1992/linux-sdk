@@ -656,6 +656,30 @@ run = games/nolf2/prepare.sh
 cover = games/nolf2/cover-source.png
 cover_crop = center
 
+[brutal-legend]
+detect = BrutalLegend.exe
+gog = 1207659253
+; Brütal Legend (2013 PC, Double Fine), GOG's edition with the Russian text
+; installed. The overlay gives WineD3D 2 GB (it crashed at the first
+; level's load), lays the gamepad out as the console's (the game reads the
+; pad itself), shortens Buddha.cfg's detail ranges and starts the profile
+; with shadows, SSAO and depth of field off (games/brutal-legend/README.md).
+; Without the uninstallers (the game's, the Russian text's), GOG's
+; metadata and web cache.
+source = lab/games/Brutal Legend
+exclude = unins000.*
+exclude = Install_Rus
+exclude = goggame-*
+exclude = goglog.ini
+exclude = webcache.zip
+exclude = support.ico
+exclude = gog.ico
+exclude = *.lnk
+overlay = games/brutal-legend/overlay
+; Eddie Riggs, GOG's icon of the game
+cover = lab/games/Brutal Legend/goggame-1207659253.ico
+cover_crop = fit
+
 [swash]
 detect = Swashbucklers.exe
 ; Swashbucklers: Blue vs. Grey (2007), 1C's Russian edition «Головорезы:

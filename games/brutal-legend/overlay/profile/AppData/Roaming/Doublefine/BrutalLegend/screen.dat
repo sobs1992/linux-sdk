@@ -1,0 +1,5 @@
+fullscreen = true
+width = 854
+height = 480
+refreshrate = 60
+vsync = true
