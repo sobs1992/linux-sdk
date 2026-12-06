@@ -31,6 +31,10 @@ sh "$(dirname "$0")/geometry-clip.sh" "$GAME_DIR/MODULES/GEOMETRY.dll"
 # the player (greetings-fix.sh tells the whole story)
 sh "$(dirname "$0")/greetings-fix.sh" "$r/INI/ALIASES/Greetings_alias.ini"
 
+# The edition's cheats (god mode, gold, skill points, ...) by keys of an
+# external keyboard: Y, F5..F9 (cheats.sh tells the whole story)
+sh "$(dirname "$0")/cheats.sh" "$GAME_DIR/PROGRAM"
+
 # The controls for bare_app's gamepad (wine.ini [keys]), in the game's own
 # settings file (options, written by the game: the player's later changes
 # are kept in its copy on /data). The edition's options had the PC

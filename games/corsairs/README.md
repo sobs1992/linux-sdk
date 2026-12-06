@@ -107,3 +107,30 @@ lines of a section that has none (the voices other characters of the file
 use). A card written before gets it by hand, like geometry-clip.sh: the
 original to `/data/sdk-backup/corsairs-greetings/`, the card writable,
 `sh greetings-fix.sh /games/corsairs/RESOURCE/INI/ALIASES/Greetings_alias.ini`.
+
+## Cheats by an external keyboard (2026-12-06)
+
+The edition has cheats in `PROGRAM/seadogs.c`, `ProcessCheat()`, the
+handler of the event "Cheat", which nothing sends (the developers' console
+is not in the game): a key "Immortal" added to `CONTROLS/init_pc.c` by
+hand did nothing, its "Control Activation" went to `ProcessControls()`,
+which knew no such name. prepare.sh runs `cheats.sh`: `ProcessControls()`
+sends "Cheat" for the cheats' names, `init_pc.c` gets their keys, each
+tells itself in the screen's log:
+
+| key | cheat | |
+|-----|-------|-|
+| Y  | Immortal   | god mode on / off |
+| F5 | Gold       | + 100000 gold |
+| F6 | Skill      | 51 skill points to give out (the game's code: 1, then + 50) |
+| F7 | Reputation | reputation neutral |
+| F8 | Encounters | world map encounters off / on |
+| F9 | ShotGun    | pistols as shotguns on / off |
+
+God mode is the main character's on land (blades and shots, the
+`chr_ai.immortal` of `Loc_ai`), not the ship's at sea. F5..F9 are not in
+the game's key names (they stop at F4, then F11 F12): their Windows codes
+116..120. A card written before gets it by hand, like geometry-clip.sh:
+`seadogs.c` and `CONTROLS/init_pc.c` to `/data/sdk-backup/corsairs-cheats/`,
+the card writable, `sh cheats.sh /games/corsairs/PROGRAM`; the game sees it
+at its next start (it compiles its scripts then).
