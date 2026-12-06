@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sobs <antohasobne@gmail.com>
+Date: Sun, 6 Dec 2026 22:30:00 +0100
+Subject: [PATCH] panfrost: texture copies by the GPU's blitter.
+
+panfrost's resource_copy_region was util_resource_copy_region: both
+resources mapped on the CPU, so a source the GPU is drawing into is
+flushed and waited for, and the copy is a memcpy on the CPU. WineD3D
+copies a game's render targets by glCopyImageSubData every frame: in
+Brutal Legend its render thread slept half of its time in
+panfrost_ioctl_wait_bo with the GPU 37% busy (10.7 fps). By the blitter
+the copy is one more draw in the GPU's queue: 14.4 fps, the same as with
+GL_ARB_copy_image hidden from WineD3D (which then blits itself).
+
+Buffers, compressed and multisampled textures, a copy within one level of
+one texture, formats of different block sizes or that the blitter cannot
+draw still go through util_resource_copy_region. The formats are taken
+linear: the bits are copied as they are, no sRGB decoding on the way.
+
+---
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -2008,6 +2008,59 @@
+    }
+ }
+ 
++/* A texture's copy by the GPU's blitter. util_resource_copy_region maps
++ * both resources on the CPU: a source the GPU is drawing into is flushed and
++ * waited for, and the memcpy runs on the CPU (WineD3D copies a game's render
++ * targets so, by glCopyImageSubData, every frame: Brutal Legend's renderer
++ * slept half of its time in panfrost_ioctl_wait_bo). Buffers, compressed and
++ * multisampled textures, a copy within one level of one texture and what the
++ * blitter cannot draw still go through the CPU. */
++static void
++panfrost_resource_copy_region(struct pipe_context *pctx,
++                              struct pipe_resource *dst, unsigned dst_level,
++                              unsigned dstx, unsigned dsty, unsigned dstz,
++                              struct pipe_resource *src, unsigned src_level,
++                              const struct pipe_box *src_box)
++{
++   struct panfrost_context *ctx = pan_context(pctx);
++
++   if (dst->target != PIPE_BUFFER && src->target != PIPE_BUFFER &&
++       dst->nr_samples <= 1 && src->nr_samples <= 1 &&
++       !(dst == src && dst_level == src_level) &&
++       !util_format_is_compressed(dst->format) &&
++       !util_format_is_compressed(src->format) &&
++       util_format_get_blocksize(dst->format) ==
++          util_format_get_blocksize(src->format)) {
++      struct pipe_blit_info info = {0};
++
++      info.dst.resource = dst;
++      info.dst.level = dst_level;
++      info.dst.box.x = dstx;
++      info.dst.box.y = dsty;
++      info.dst.box.z = dstz;
++      info.dst.box.width = src_box->width;
++      info.dst.box.height = src_box->height;
++      info.dst.box.depth = src_box->depth;
++      /* the bits as they are: no sRGB decoding and encoding on the way */
++      info.dst.format = util_format_linear(dst->format);
++      info.src.resource = src;
++      info.src.level = src_level;
++      info.src.box = *src_box;
++      info.src.format = util_format_linear(src->format);
++      info.mask = util_format_get_mask(info.dst.format);
++      info.filter = PIPE_TEX_FILTER_NEAREST;
++
++      if (info.src.format == info.dst.format && info.mask &&
++          util_blitter_is_blit_supported(ctx->blitter, &info)) {
++         panfrost_blit(pctx, &info);
++         return;
++      }
++   }
++
++   util_resource_copy_region(pctx, dst, dst_level, dstx, dsty, dstz, src,
++                             src_level, src_box);
++}
++
+ static bool
+ panfrost_generate_mipmap(struct pipe_context *pctx, struct pipe_resource *prsrc,
+                          enum pipe_format format, unsigned base_level,
+@@ -2092,7 +2145,7 @@
+    pctx->texture_unmap = u_transfer_helper_transfer_unmap;
+    pctx->create_surface = panfrost_create_surface;
+    pctx->surface_destroy = panfrost_surface_destroy;
+-   pctx->resource_copy_region = util_resource_copy_region;
++   pctx->resource_copy_region = panfrost_resource_copy_region;
+    pctx->blit = panfrost_blit;
+    pctx->generate_mipmap = panfrost_generate_mipmap;
+    pctx->flush_resource = panfrost_flush_resource;
