@@ -127,8 +127,12 @@ tells itself in the screen's log:
 | F8 | Encounters | world map encounters off / on |
 | F9 | ShotGun    | pistols as shotguns on / off |
 
-God mode is the main character's on land (blades and shots, the
-`chr_ai.immortal` of `Loc_ai`), not the ship's at sea. F5..F9 are not in
+God mode (`chr_ai.immortal` of `Loc_ai`) keeps the main character from
+blades and shots on land and his ship's hull at sea:
+`Ship_ApplyHullHitpoints` (SEA_AI/AIShip.c, every hull damage: balls,
+fire, collisions with ships and rocks) returns for an immortal character.
+The crew, the sails and the masts still take damage (the user wanted the
+hull only, 2026-12-06). F5..F9 are not in
 the game's key names (they stop at F4, then F11 F12): their Windows codes
 116..120. A card written before gets it by hand, like geometry-clip.sh:
 `seadogs.c` and `CONTROLS/init_pc.c` to `/data/sdk-backup/corsairs-cheats/`,

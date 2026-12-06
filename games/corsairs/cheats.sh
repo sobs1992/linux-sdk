@@ -15,7 +15,8 @@
 #   cheats' names (ProcessCheat reads it by GetEventData, so an event, not
 #   a call);
 # - CONTROLS/init_pc.c: the keys, letters and F keys the game does not use:
-#     Y   Immortal     god mode on / off
+#     Y   Immortal     god mode on / off (also the ship's hull at sea:
+#                      Ship_ApplyHullHitpoints skips an immortal character)
 #     F5  Gold         + 100000 gold
 #     F6  Skill        skill points: 51 to give out (the game's code sets 1,
 #                      then adds 50)
