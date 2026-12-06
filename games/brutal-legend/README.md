@@ -14,24 +14,40 @@ are in the device's memory either way.
 
 ## Speed
 
-12-18 fps in the first level, 60 in the menus and videos; `fps_limit = 30`.
+14-21 fps in the first level (10-12 before the two Mesa settings below),
+60 in the menus and videos; `fps_limit = 30`. Measured by bare_app's
+`/run/bare_app/state.json` ("fps") at the same place, 20 s each.
 
-- The main thread was 91% busy, every stack taken of it in DirectInput's
-  `GetDeviceStatus`: Wine makes the device to answer, and a keyboard's
-  making asks the name of every key; the game asks before each input it
-  reads. Wine patch 0040 keeps the answer for a second: the main thread is
-  35% busy and waits for the renderer.
-- The limit is now WineD3D's render thread, `wined3d_cs` (85%): emulated
-  WineD3D and Mesa, per draw. Fewer passes and draws help a little: the
-  profile (`overlay/profile`, copied into `AppData/Roaming/Doublefine/
-  BrutalLegend` where the player has no file) starts with shadows, SSAO and
-  depth of field off and the screen's 854x480, and `Data/Config/Buddha.cfg`
-  shortens the engine's detail ranges (`detailCullingScale` 0.5,
-  `ambmeshDensityScale` 0.3, `ambmeshCullingScale` 3, `meshLODScale` 0.75,
-  `shadowRangeScale` 0.5; the defaults are in `BuddhaDefault.cfg`): 12 -> 14
-  fps at the same place.
-- No gain: Box64 `SAFEFLAGS=0 FASTNAN=1 FASTROUND=1`, `PAN_MMAP_WINDOW`. The
-  GPU is ~35% busy.
+1. **DirectInput.** The main thread was 91% busy, every stack taken of it
+   in `GetDeviceStatus`: Wine makes the device to answer, and a keyboard's
+   making asks the name of every key; the game asks before each input it
+   reads. Wine patch 0040 keeps the answer for a second: the main thread is
+   ~40% busy and waits for the renderer.
+2. **Texture copies on the CPU.** `wined3d_cs` then spent half of its time
+   asleep in `panfrost_ioctl_wait_bo` with the GPU 37% busy: WineD3D copies
+   the game's render targets by `glCopyImageSubData`, and panfrost's
+   `resource_copy_region` is `util_resource_copy_region`, a CPU map and
+   memcpy that flushes and waits for the GPU. `MESA_EXTENSION_OVERRIDE=
+   -GL_ARB_copy_image` hides the extension: WineD3D blits on the GPU
+   instead. 10.7 -> 12.7 fps alone.
+3. **WoW64 buffer map copies.** `wow64_map_buffer`/`wow64_unmap_buffer` in
+   Wine's opengl32 copied every mapped GL buffer below 4 GiB and back (75000
+   page faults in 5 s on `wined3d_cs`). `PAN_MMAP_WINDOW` (Mesa patch 0005,
+   as Knights of the Temple) maps panfrost's buffers there: 22 faults.
+   With 2: 12.7 -> 14.4 fps.
+4. **Fewer passes and draws.** The profile (`overlay/profile`, copied into
+   `AppData/Roaming/Doublefine/BrutalLegend` where the player has no file)
+   starts with shadows, SSAO and depth of field off and the screen's
+   854x480; `Data/Config/Buddha.cfg` shortens the engine's detail ranges
+   (`detailCullingScale` 0.5, `ambmeshDensityScale` 0.3,
+   `ambmeshCullingScale` 3, `meshLODScale` 0.75, `shadowRangeScale` 0.5;
+   the defaults are in `BuddhaDefault.cfg`).
+
+Now `wined3d_cs` is 100% busy (perf, cpu-clock): emulated WineD3D 46%
+(`[JIT]`: wowbox64 writes no perf map, so its functions are not named),
+Mesa 27% (`panfrost_emit_const_buf`, the BO cache, `panfrost_draw_vbo`),
+the kernel 17% (panfrost's job submits: a reservation and a fence per BO).
+No gain: Box64 `SAFEFLAGS=0 FASTNAN=1 FASTROUND=1`.
 
 `prefs.sav` is `FPFD`, a zero word, the length of the text after the 12
 bytes, then `GameOptions{...}`: an edit that changes the length must

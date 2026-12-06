@@ -409,8 +409,9 @@ bare_app показывает лишь игры, файлы которых ес�
 - **brutal-legend** — Brütal Legend (GOG, русский текст; Wine, DirectX 9): `VideoMemorySize=2048`
   (иначе падение при загрузке первого уровня), геймпад — родной игры (кнопка в кнопку,
   подсказки Xbox), профиль без теней/SSAO/глубины резкости и `Buddha.cfg` с меньшей
-  дальностью деталей; предел — поток `wined3d_cs`, 12–18 fps в игре; Wine 0040
-  (`GetDeviceStatus`) разгрузил главный поток; `brutal-legend/README.md`.
+  дальностью деталей; `MESA_EXTENSION_OVERRIDE=-GL_ARB_copy_image` (panfrost копирует
+  текстуры процессором с ожиданием GPU) и `PAN_MMAP_WINDOW`: 10,7 → 14,4 fps, 14–21 в игре;
+  Wine 0040 (`GetDeviceStatus`) разгрузил главный поток; `brutal-legend/README.md`.
 - **nolf2** — No One Lives Forever 2 (Wine, Direct3D): `NOLF2.exe` — лаунчер-установщик
   Sierra, без ключей в реестре он предлагает «установить» уже стоящую игру, поэтому
   запускается `Lithtech.exe` с командной строкой лаунчера на 854×480; схема шутеров
