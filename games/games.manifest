@@ -18,8 +18,9 @@
 [image]
 ; The Steam library: its games stay there for Steam
 steam = /media/D/Games/Steam
-; Installers and translations as downloaded (kept there, not in lab/)
-installers = /media/D/Games/Install
+; Installers and translations as downloaded: next to their game in lab/games
+; (absolute: an env value is a path of the PC)
+installers = /media/D/OdroidLab/games
 ; Firmware: the GO Ultra keeps its games on an SD card (exFAT "GAMES"):
 ;   scripts/games-image.py --card /media/$USER/GAMES --board root@192.168.7.2
 ; The games are put together in <work> first (a disk with room), then
@@ -330,6 +331,7 @@ exclude = *.lnk
 exclude = Detection.*
 exclude = POP.LOG
 exclude = Profiles/fd
+exclude = pop1_rus_full.exe
 overlay = games/pop/overlay
 cover = lab/games/Prince of Persia - The Sands of Time/goggame-1207658747.ico
 cover_crop = fit
