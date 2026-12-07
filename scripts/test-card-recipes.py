@@ -566,8 +566,9 @@ class RealManifest(unittest.TestCase):
         self.assertGreaterEqual(known, 28)
 
     def test_the_four(self):
-        """the four the card's recipes did not know (docs/update-tools-plan.md)"""
-        for name in ("daemonica", "doom3", "ut2004"):
+        """the four the card's recipes did not know (docs/update-tools-plan.md;
+        UT2004, the fourth, is no longer in the manifest)"""
+        for name in ("daemonica", "doom3"):
             g = dict(self.secs)[name]
             d = self.folder(name, g)
             with self.subTest(game=name):
