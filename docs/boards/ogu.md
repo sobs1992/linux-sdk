@@ -104,11 +104,11 @@ U-Boot в UART (отсчёта нет, `BOOTDELAY=0`: жать Enter с само
    scripts/games-image.py --card /media/$USER/GAMES --board root@192.168.7.2
    scripts/games-image.py --card /media/$USER/GAMES --reuse --games doom3   # одна игра заново
    ```
-   (Ubuntu с udisks монтирует карту в `/run/media/$USER/GAMES`.) Игры собираются
-   сначала в `work` манифеста (`lab/images/work`, около 23 ГБ на все), потом rsync
-   копирует их на карту. Если места на диске ПК мало, то по одной: `--games ИМЯ` без
-   `--reuse` каждый раз очищает `work`, и на диске лежит только одна игра (самая
-   большая — DOOM 3, 6,4 ГБ). rsync копирует только изменившееся. `--board` кладёт по SSH на `/data` платы
+   (Ubuntu с udisks монтирует карту в `/run/media/$USER/GAMES`.) Игры идут по одной:
+   игра собирается в `work` манифеста (`lab/images/work`), rsync копирует на карту
+   только изменившееся, и игра удаляется из `work`. На диске ПК второй копии всех игр
+   нет, только одна собираемая (самая большая — Brutal Legend, около 8 ГБ);
+   `--keep-work` оставляет собранные игры в `work`, как было раньше. `--board` кладёт по SSH на `/data` платы
    файлы строк `data` манифеста (шрифты Daemonica в префиксе Wine). Подробности —
    `games/README.md`. Можно и руками: каталог игры — в корень карты (`doom3/`,
    `heroes3/`, …), как на `/games`.

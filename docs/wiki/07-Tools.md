@@ -8,7 +8,7 @@
 ```sh
 scripts/games-image.py --card /media/$USER/GAMES --board root@192.168.7.2   # все игры манифеста
 scripts/games-image.py --card /media/$USER/GAMES --reuse --games pop        # одну заново
-scripts/games-image.py --card /media/$USER/GAMES --reuse                    # только сверить
+scripts/games-image.py --card … --keep-work                                  # оставить собранные игры в lab/images/work
 scripts/games-image.py --card … --delete                                     # убрать лишнее в каталогах игр
 scripts/games-image.py -m МАНИФЕСТ [--only sd|emmc]                          # полный образ (GO Advance)
 ```

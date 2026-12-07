@@ -4,7 +4,7 @@ games-image.py: the games of a manifest (games/games.manifest) onto a games
 card, or a complete disk image with them, from the firmware's image.
 
   scripts/games-image.py [-m MANIFEST] [--work DIR] [--games GAME,GAME...] [--reuse]
-                         --card DIR [--delete] [--board HOST]
+                         --card DIR [--delete] [--board HOST] [--keep-work]
   scripts/games-image.py [-m MANIFEST] [--work DIR] [--games GAME,GAME...] [--reuse]
                          [--out DIR] [--only sd|emmc]
 
@@ -16,7 +16,10 @@ on the card that the manifest does not name stay; --delete also removes
 files from a game's directory that the manifest no longer puts there (and
 any put there by hand). Files of the manifest's "data" lines belong on the
 board's /data: --board HOST (root@192.168.7.2 over the USB cable) copies
-them there over ssh.
+them there over ssh. With --card the games are put together one at a
+time: a game is made in <work>, copied onto the card and removed from
+<work> again, so the PC's disk keeps no second copy of all the games
+(--keep-work leaves them there, as before).
 
 Without --card: a disk image, for a firmware with a games partition on its
 own disk (IMAGE_DATA_SIZE_MB: the OGA's SD card).
@@ -220,6 +223,8 @@ def main():
     ap.add_argument("--only", choices=("sd", "emmc"), help="one of the two images")
     ap.add_argument("--games", help="only these sections, comma separated (with --reuse: copy them again)")
     ap.add_argument("--reuse", action="store_true", help="keep the games already in <work>")
+    ap.add_argument("--keep-work", action="store_true",
+                    help="--card: leave each game in <work> after copying it (else removed: one copy, the card's)")
     a = ap.parse_args()
 
     try:
@@ -247,25 +252,38 @@ def main():
         die("%s: no games partition in its image (IMAGE_DATA_START_MB, IMAGE_DATA_SIZE_MB): "
             "its games go onto an SD card, --card DIR (the card mounted)" % fw)
 
+    if a.keep_work and not a.card:
+        die("--keep-work goes with --card")
     games, data = os.path.join(work, "games"), os.path.join(work, "data")
-    if not a.reuse:
+    card = os.path.abspath(os.path.expanduser(a.card)) if a.card else None
+    if card and not os.path.isdir(card):
+        die("%s: not a directory (the card, mounted)" % card)
+    if a.card:
+        # one game at a time: put together in <work>, onto the card, and
+        # (unless --keep-work) out of <work> again, so the PC's disk holds
+        # at most one game besides lab/games
+        shutil.rmtree(data, ignore_errors=True)
+    elif not a.reuse:
         shutil.rmtree(work, ignore_errors=True)
     os.makedirs(games, exist_ok=True)
     os.makedirs(data, exist_ok=True)
     for name, g in games_sec:
         if pick and name not in pick:
             continue
-        if a.reuse and not pick and os.path.isdir(os.path.join(games, g.get("dir", name))):
+        gdir = g.get("dir", name)
+        if a.reuse and not pick and os.path.isdir(os.path.join(games, gdir)):
             log("[%s] kept from %s" % (name, work))
-            continue
-        try:
-            gamerecipe.install_game(name, g, games, data, log=log)
-        except (RecipeError, OSError) as e:
-            die(str(e))
+        else:
+            try:
+                gamerecipe.install_game(name, g, games, data, log=log)
+            except (RecipeError, OSError) as e:
+                die(str(e))
+        if a.card:
+            fill_card(games, [gdir], card, a.delete)
+            if not a.keep_work:
+                shutil.rmtree(os.path.join(games, gdir), ignore_errors=True)
 
     if a.card:
-        fill_card(games, [g.get("dir", n) for n, g in games_sec if not pick or n in pick],
-                  os.path.abspath(os.path.expanduser(a.card)), a.delete)
         if a.board:
             data_to_board(data, a.board)
         elif os.listdir(data):
