@@ -14,7 +14,16 @@ On the PC, at the firmware's build (board/ogu/buildroot/post-build.sh):
                             gamerecipe.make_cover() from the PC's files
                             (most of a cover's pictures are there only),
                             cached by their signature (the keys, the cover
-                            code, the inputs' size and time)
+                            code, the inputs' size and time); and
+                            out/card/data.list (data_list())
+  data_list(root, out)      the files of the manifest's "data" lines, a
+                            line each: the game's folder, its path on
+                            /data, the file's name (TAB between; the PC's
+                            files the globs match now). The board's
+                            card-recipes looks at it at every start: a game
+                            on the card whose file is not on /data has it
+                            copied from the redist folders (game-install
+                            data), where games-image.py --card puts them
 On the board (game-install recipes):
   refresh(...)              every game of the card the recipes know (its
                             folder's name the section's dir, recognised by
@@ -25,6 +34,7 @@ On the board (game-install recipes):
                             system's written anew (the old one kept on
                             /data), then the card's mark /games/.recipes
 """
+import glob
 import hashlib
 import inspect
 import json
@@ -36,6 +46,7 @@ import time
 import gamerecipe
 
 LIST = "card/recipes.list"	# under the recipes' root
+DATA_LIST = "card/data.list"
 ID = "card/id"
 COVERS = "card/covers"
 MARK = ".recipes"		# on the card
@@ -123,6 +134,62 @@ def make_pc_cover(g, dst):
         gamerecipe.make_cover(spec("cover_alt"), dst, g.get("cover_alt_crop", "center"))
 
 
+def data_files(root, g):
+    """[(source file, its path on /data)] of a section's "data" lines (the
+    PC's files the globs match; relative paths of root): as
+    gamerecipe.install_game() puts them, DST a directory when it ends in
+    "/" or the glob matches more than one file"""
+    out = []
+    for spec in g.get("data", []):
+        s, d = gamerecipe.arrow(spec)
+        if not d:
+            continue
+        found = sorted(glob.glob(s if os.path.isabs(s) else os.path.join(root, s)))
+        d = d.lstrip("/")
+        for f in found:
+            if not os.path.isfile(f):
+                continue
+            to_dir = d.endswith("/") or len(found) > 1
+            out.append((f, os.path.normpath(os.path.join(d, os.path.basename(f)) if to_dir else d)))
+    return out
+
+
+def data_list(root, out, log=print):
+    """out/card/data.list: "folder<TAB>path on /data<TAB>name" a file of the
+    manifest's data lines (empty: none); the number of lines"""
+    secs = [(n, g) for n, g in gamerecipe.read_manifest(os.path.join(root, "games", "games.manifest"))
+            if n != "image"]
+    lines = []
+    for name, g in secs:
+        d = g.get("dir", name)
+        files = data_files(root, g)
+        if g.get("data") and not files:
+            log("data %s: no file of its data lines on this PC: not in data.list" % d)
+        for f, rel in files:
+            if "\t" in d + rel or "\n" in d + rel or rel.startswith("..") or os.path.isabs(rel):
+                log("data %s: %s: not a path on /data, left out" % (d, rel))
+                continue
+            lines.append("%s\t%s\t%s" % (d, rel, os.path.basename(f)))
+    os.makedirs(os.path.join(out, "card"), exist_ok=True)
+    with open(os.path.join(out, DATA_LIST), "w", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in lines))
+    return len(lines)
+
+
+def read_data_list(root):
+    """[(folder, path on /data, name)] of the system's data.list; [] none"""
+    out = []
+    try:
+        text = open(os.path.join(root, DATA_LIST), encoding="utf-8").read()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        p = line.split("\t")
+        if len(p) == 3 and all(p):
+            out.append(tuple(p))
+    return out
+
+
 def build(root, out, cache, log=print):
     """the card set of the recipes in root (games/games.manifest) into out
     (the board's /usr/share/game-recipes); covers through cache"""
@@ -165,6 +232,7 @@ def build(root, out, cache, log=print):
     h.update(open(os.path.abspath(__file__).replace(".pyc", ".py"), "rb").read())
     with open(os.path.join(out, ID), "w") as f:
         f.write(h.hexdigest()[:32] + "\n")
+    log("card data: %d files of data lines (%s)" % (data_list(root, out, log), DATA_LIST))
     return len(lines)
 
 

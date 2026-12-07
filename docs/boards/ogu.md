@@ -349,6 +349,11 @@ U-Boot его пропустит. В bare_app: Настройки → Систе
 зовут `card-recipes`: отметка карты `/games/.recipes` = `id` прошивки — выход сразу; иначе
 `game-install recipes` пишет отличающиеся файлы узнанных игр (через `card-rw`, старые в
 `/data/sdk-backup/recipes/<дата>/`), затем отметку. Журнал `/var/log/card-recipes.log`.
+До проверки отметки `card-recipes` смотрит файлы строк `data` манифеста (`card/data.list`:
+папка игры, путь на `/data`, имя файла): папка игры есть на `/games`, а файла на `/data` нет —
+`game-install data` копирует его из `/games/redist` (туда кладёт `games-image.py --card`) или
+`/usr/share/game-redist`; карта только читается, существующие файлы не заменяются, нет
+источника — строка `missing` в журнале, без уведомления. Всё на месте — Python не запускается.
 
 **Новая разметка на приставке старой** — `scripts/ab-migrate.sh` по ssh, `/data`
 остаётся (сначала копия: `ssh root@HOST 'cd /data && tar cf - --exclude=./hibernate.swap .' > data.tar`):

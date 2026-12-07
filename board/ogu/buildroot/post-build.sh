@@ -39,7 +39,10 @@ cp "$SDK_DIR/scripts/gamerecipe.py" "$SDK_DIR/scripts/game_pictures.py" "$SDK_DI
 # the recipe files of the card's games as this system has them, for
 # card-recipes on the board: the list, its id, the covers made here (their
 # pictures are the PC's: lab/), cached by their inputs in output/<fw>/
-# card-covers (docs/update-tools-plan.md). The PC's Python: Pillow.
+# card-covers (docs/update-tools-plan.md); and card/data.list, the files of
+# the manifest's data lines (their globs matched on this PC's lab/), which
+# card-recipes copies onto /data from the card's redist folder. The PC's
+# Python: Pillow.
 /usr/bin/python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import cardrecipes; \
 print("card recipes: %d files" % cardrecipes.build(sys.argv[1], sys.argv[2], sys.argv[3]))' \
 	"$SDK_DIR" "$R" "$BASE_DIR/../card-covers"

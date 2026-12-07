@@ -676,5 +676,340 @@ class IniSetOldCard(unittest.TestCase):
         self.assertEqual(snapshot(self.card), after)	# the start writes nothing on the card
 
 
+CARD_RECIPES = os.path.join(SDK, "board/ogu/buildroot/rootfs-overlay/usr/sbin/card-recipes")
+
+DATA_MANIFEST = """\
+[image]
+name = test
+
+[alpha]
+detect = a.exe
+data = pc/Fonts/al*.ttf -> wine/prefix/drive_c/windows/Fonts/
+data = pc/Fonts/Gone.ttf -> wine/prefix/drive_c/windows/Fonts/
+data = pc/other/sys.fon -> wine/sys.fon
+
+[beta]
+detect = b.exe
+data = pc/Fonts/beta.ttf -> wine/prefix/drive_c/windows/Fonts/
+
+[gamma]
+detect = g.exe
+overlay = games/gamma/overlay
+"""
+
+# a game-install that says it was run (card-recipes' tests: is Python run?)
+FAKE_GI = """#!/bin/sh
+echo "$*" >> "$T/gi-calls"
+echo "done 0"
+"""
+
+REAL_GI = """#!/bin/sh
+exec %s %s "$@"
+""" % (sys.executable, GAME_INSTALL)
+
+
+class CardData(unittest.TestCase):
+    """the files of the manifest's data lines onto /data from the card's
+    redist folders (game-install data; card-recipes' look in the shell
+    first; cardrecipes.data_list at the build). Copies in ~/.cache only:
+    a recipe root, a card (read-only: chmod), a /data, redist folders"""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(SDK, "scripts"))
+        import cardrecipes
+        self.cr = cardrecipes
+        base = os.path.expanduser("~/.cache/claude-data-card")
+        os.makedirs(base, exist_ok=True)
+        self.t = t = tempfile.mkdtemp(prefix="data-", dir=base)
+        r = self.root = os.path.join(t, "recipes")
+        write(os.path.join(r, "games", "games.manifest"), DATA_MANIFEST)
+        write(os.path.join(r, "games/gamma/overlay/wine.ini"), "[game]\nname = Gamma\n")
+        # the PC's files of the data lines (only their names reach the board)
+        for n in ("alpha.ttf", "alpha2.ttf", "Gone.ttf", "beta.ttf"):
+            write(os.path.join(r, "pc/Fonts", n), "pc " + n)
+        write(os.path.join(r, "pc/other/sys.fon"), "pc sys.fon")
+        os.makedirs(os.path.join(r, "scripts"))
+        for n in ("gamerecipe.py", "game_pictures.py", "cardrecipes.py"):
+            shutil.copy(os.path.join(SDK, "scripts", n), os.path.join(r, "scripts", n))
+        self.assertEqual(cardrecipes.build(r, r, os.path.join(t, "cover-cache"), log=lambda *a: None), 1)
+        os.remove(os.path.join(r, "pc/Fonts/Gone.ttf"))	# the board: found nowhere
+        shutil.rmtree(os.path.join(r, "pc"))			# the board has not the PC's files
+        # the card: alpha (and gamma), not beta; its redist folder
+        c = self.card = os.path.join(t, "card")
+        write(os.path.join(c, "alpha/a.exe"), b"MZ")
+        write(os.path.join(c, "gamma/g.exe"), b"MZ")
+        write(os.path.join(c, "redist/Fonts/ALPHA.TTF"), "card alpha.ttf")	# any case
+        write(os.path.join(c, "redist/deep/er/alpha2.ttf"), "card alpha2.ttf")
+        write(os.path.join(c, "redist/Fonts/beta.ttf"), "card beta.ttf")
+        self.sysredist = os.path.join(t, "sysredist")
+        write(os.path.join(self.sysredist, "sys.fon"), "system sys.fon")
+        self.data = os.path.join(t, "data")
+        self.fonts = os.path.join(self.data, "wine/prefix/drive_c/windows/Fonts")
+        os.makedirs(self.data)
+        self.run_dir = os.path.join(t, "run")
+        os.makedirs(self.run_dir)
+        b = os.path.join(t, "bin")
+        write(os.path.join(b, "card-rw"), "#!/bin/sh\necho \"$*\" >> \"%s/card-rw-calls\"\nexit 1\n" % t)
+        os.chmod(os.path.join(b, "card-rw"), 0o755)
+        self.env = dict(os.environ, T=t, GAME_INSTALL_GAMES=c, GAME_INSTALL_DATA=self.data,
+                        GAME_INSTALL_RECIPES=r, GAME_INSTALL_REDIST=self.sysredist,
+                        GAME_INSTALL_LOCK=os.path.join(t, "gi.lock"), GAME_INSTALL_CARD_RW=os.path.join(b, "card-rw"),
+                        GAME_INSTALL_GUIDE=os.path.join(t, "guide.html"), GAME_INSTALL_RUN=self.run_dir,
+                        GAME_INSTALL_CTL=os.path.join(t, "no-ctl"))
+        subprocess.run(["chmod", "-R", "a-w", c], check=True)
+        self.card_before = snapshot(c)
+
+    def tearDown(self):
+        subprocess.run(["chmod", "-R", "u+w", self.t])
+        with open("/proc/mounts") as f:
+            self.assertNotIn(" " + self.t, f.read())
+        shutil.rmtree(self.t)
+
+    def gi(self, env=None):
+        r = subprocess.run([sys.executable, GAME_INSTALL, "data"], env=env or self.env,
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def text(self, p):
+        return open(p).read()
+
+    def assert_card_untouched(self):
+        self.assertEqual(snapshot(self.card), self.card_before)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "card-rw-calls")))
+
+    def test_list_built(self):
+        lines = open(os.path.join(self.root, "card/data.list")).read().splitlines()
+        self.assertEqual(lines, [
+            "alpha\twine/prefix/drive_c/windows/Fonts/alpha.ttf\talpha.ttf",
+            "alpha\twine/prefix/drive_c/windows/Fonts/alpha2.ttf\talpha2.ttf",
+            "alpha\twine/prefix/drive_c/windows/Fonts/Gone.ttf\tGone.ttf",
+            "alpha\twine/sys.fon\tsys.fon",
+            "beta\twine/prefix/drive_c/windows/Fonts/beta.ttf\tbeta.ttf"])
+
+    def test_list_empty_without_data_lines(self):
+        r = os.path.join(self.t, "r2")
+        write(os.path.join(r, "games", "games.manifest"), "[image]\nname = t\n\n[x]\ndetect = x.exe\n")
+        self.assertEqual(self.cr.data_list(r, r, log=lambda *a: None), 0)
+        self.assertEqual(open(os.path.join(r, "card/data.list")).read(), "")
+
+    def test_list_of_the_sdk(self):
+        """the SDK's manifest: daemonica's nine fonts (lab/ read only)"""
+        if not os.path.isdir(os.path.join(SDK, "lab", "redist", "Fonts")):
+            self.skipTest("no lab/redist/Fonts on this PC")
+        out = os.path.join(self.t, "sdk-list")
+        self.cr.data_list(SDK, out, log=lambda *a: None)
+        lines = [l.split("\t") for l in open(os.path.join(out, "card/data.list")).read().splitlines()]
+        self.assertEqual(len(lines), 9)
+        self.assertEqual({l[0] for l in lines}, {"daemonica"})
+        self.assertEqual({l[2] for l in lines}, {"arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf",
+                                                 "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf",
+                                                 "Meatcm__.ttf"})
+        for f, rel, n in lines:
+            self.assertEqual(rel, "wine/prefix/drive_c/windows/Fonts/" + n)
+
+    def test_copies_what_is_missing(self):
+        # one there already, with other bytes: never replaced
+        write(os.path.join(self.fonts, "alpha2.ttf"), "the player's alpha2")
+        old = os.stat(os.path.join(self.fonts, "alpha2.ttf"))
+        rc, out, err = self.gi()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(out), sorted([
+            "copied wine/prefix/drive_c/windows/Fonts/alpha.ttf",
+            "missing alpha Gone.ttf",
+            "copied wine/sys.fon",
+            "done 2"]))
+        self.assertEqual(self.text(os.path.join(self.fonts, "alpha.ttf")), "card alpha.ttf")
+        self.assertEqual(self.text(os.path.join(self.data, "wine/sys.fon")), "system sys.fon")
+        self.assertEqual(self.text(os.path.join(self.fonts, "alpha2.ttf")), "the player's alpha2")
+        self.assertEqual(os.stat(os.path.join(self.fonts, "alpha2.ttf")).st_mtime_ns, old.st_mtime_ns)
+        self.assertEqual(os.stat(os.path.join(self.fonts, "alpha2.ttf")).st_ino, old.st_ino)
+        self.assertFalse(os.path.exists(os.path.join(self.fonts, "beta.ttf")))	# beta not on the card
+        self.assertFalse(os.path.exists(os.path.join(self.fonts, "Gone.ttf")))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.fonts, "alpha.ttf")).st_mode), 0o644)
+        self.assertEqual(sorted(os.listdir(self.fonts)), ["alpha.ttf", "alpha2.ttf"])	# no temp file left
+        self.assert_card_untouched()
+        # again: nothing copied, the files as they were
+        before = snapshot(self.data)
+        rc, out, err = self.gi()
+        self.assertEqual((rc, out), (0, ["missing alpha Gone.ttf", "done 0"]), err)
+        self.assertEqual(snapshot(self.data), before)
+        self.assert_card_untouched()
+
+    def test_all_there(self):
+        for n in ("alpha.ttf", "alpha2.ttf", "Gone.ttf"):
+            write(os.path.join(self.fonts, n), "mine " + n)
+        write(os.path.join(self.data, "wine/sys.fon"), "mine")
+        before = snapshot(self.data)
+        rc, out, err = self.gi()
+        self.assertEqual((rc, out), (0, ["done 0"]), err)
+        self.assertEqual(snapshot(self.data), before)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "gi.lock")))	# not even the lock
+
+    def test_link_kept(self):
+        """a link at the path (to nothing) is there: not replaced"""
+        os.makedirs(self.fonts)
+        os.symlink("/nonexistent/alpha.ttf", os.path.join(self.fonts, "alpha.ttf"))
+        rc, out, err = self.gi()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("copied wine/prefix/drive_c/windows/Fonts/alpha.ttf", out)
+        self.assertEqual(os.readlink(os.path.join(self.fonts, "alpha.ttf")), "/nonexistent/alpha.ttf")
+
+    def test_left_by_a_stop(self):
+        """a temp file of a cut run: removed, the file copied whole"""
+        write(os.path.join(self.fonts, ".alpha.ttf.data-new"), "half")
+        rc, out, err = self.gi()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.text(os.path.join(self.fonts, "alpha.ttf")), "card alpha.ttf")
+        self.assertFalse(os.path.exists(os.path.join(self.fonts, ".alpha.ttf.data-new")))
+
+    def test_no_game_on_the_card(self):
+        subprocess.run(["chmod", "u+w", self.card, os.path.join(self.card, "alpha")], check=True)
+        os.rename(os.path.join(self.card, "alpha"), os.path.join(self.card, "alpha-renamed"))
+        rc, out, err = self.gi()
+        self.assertEqual((rc, out), (0, ["done 0"]), err)
+        self.assertEqual(os.listdir(self.data), [])
+
+    def test_game_folder_a_link(self):
+        """/games of joined partitions: the game's folder a link"""
+        subprocess.run(["chmod", "u+w", self.card, os.path.join(self.card, "alpha")], check=True)
+        os.rename(os.path.join(self.card, "alpha"), os.path.join(self.t, "alpha-elsewhere"))
+        os.symlink(os.path.join(self.t, "alpha-elsewhere"), os.path.join(self.card, "alpha"))
+        rc, out, err = self.gi()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("done 3", out)
+
+    def test_usb_disk(self):
+        write(os.path.join(self.run_dir, "usb-disk"), "/dev/x")
+        rc, out, err = self.gi()
+        self.assertEqual(rc, 1)
+        self.assertEqual(out, ["fail usb-disk "])
+        self.assertEqual(os.listdir(self.data), [])
+
+    def test_busy(self):
+        import fcntl
+        with open(os.path.join(self.t, "gi.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            rc, out, err = self.gi()
+        self.assertEqual(rc, 1)
+        self.assertTrue(out and out[-1].startswith("fail busy"), out)
+        self.assertEqual(os.listdir(self.data), [])
+
+    def test_hooks_all_or_none(self):
+        env = dict(self.env)
+        del env["GAME_INSTALL_DATA"]
+        rc, out, err = self.gi(env=env)
+        self.assertEqual(rc, 2)
+        self.assertIn("refused", err)
+        self.assertEqual(os.listdir(self.data), [])
+
+    # ---- card-recipes: its look in the shell ----
+
+    def card_recipes(self, gi=FAKE_GI, mark=True, env=None, shell="sh"):
+        b = os.path.join(self.t, "path")
+        os.makedirs(b, exist_ok=True)
+        write(os.path.join(b, "game-install"), gi)
+        os.chmod(os.path.join(b, "game-install"), 0o755)
+        subprocess.run(["chmod", "u+w", self.card], check=True)
+        mark_file = os.path.join(self.card, ".recipes")
+        if mark:
+            write(mark_file, "id %s\n" % open(os.path.join(self.root, "card/id")).read().strip())
+        elif os.path.exists(mark_file):
+            os.remove(mark_file)
+        subprocess.run(["chmod", "a-w", self.card], check=True)
+        self.card_before = snapshot(self.card)	# the mark as this test put it
+        e = dict(self.env, PATH=b + ":" + os.environ["PATH"], CARD_RECIPES_GAMES=self.card,
+                 CARD_RECIPES_DATA=self.data, CARD_RECIPES_ROOT=self.root,
+                 CARD_RECIPES_LOG=os.path.join(self.t, "card-recipes.log"),
+                 CARD_RECIPES_CTL=os.path.join(self.t, "no-ctl"))
+        e.update(env or {})
+        r = subprocess.run([shell, CARD_RECIPES], env=e, capture_output=True, text=True, timeout=60)
+        calls = open(os.path.join(self.t, "gi-calls")).read().splitlines() \
+            if os.path.exists(os.path.join(self.t, "gi-calls")) else []
+        if os.path.exists(os.path.join(self.t, "gi-calls")):
+            os.remove(os.path.join(self.t, "gi-calls"))
+        return r.returncode, calls, r.stderr
+
+    def fill_data(self):
+        for n in ("alpha.ttf", "alpha2.ttf", "Gone.ttf"):
+            write(os.path.join(self.fonts, n), "mine " + n)
+        write(os.path.join(self.data, "wine/sys.fon"), "mine")
+
+    def test_shell_all_there_no_python(self):
+        self.fill_data()
+        rc, calls, err = self.card_recipes()
+        self.assertEqual((rc, calls), (0, []), err)
+        rc, calls, err = self._bb()
+        self.assertEqual((rc, calls), (0, []), err)
+        # the mark not the system's: the recipes only
+        rc, calls, err = self.card_recipes(mark=False)
+        self.assertEqual(calls, ["recipes"], err)
+
+    def _bb(self, **kw):
+        """busybox's sh, as the board's"""
+        if not shutil.which("busybox"):
+            self.skipTest("no busybox")
+        d = os.path.join(self.t, "bb")
+        os.makedirs(d, exist_ok=True)
+        if not os.path.exists(os.path.join(d, "bbsh")):
+            write(os.path.join(d, "bbsh"), "#!/bin/sh\nexec busybox sh \"$@\"\n")
+            os.chmod(os.path.join(d, "bbsh"), 0o755)
+        return self.card_recipes(shell=os.path.join(d, "bbsh"), **kw)
+
+    def test_shell_missing_runs_data(self):
+        self.fill_data()
+        os.remove(os.path.join(self.fonts, "alpha2.ttf"))
+        rc, calls, err = self.card_recipes()
+        self.assertEqual((rc, calls), (0, ["data"]), err)	# the mark current: data only
+        rc, calls, err = self._bb()
+        self.assertEqual((rc, calls), (0, ["data"]), err)
+        rc, calls, err = self.card_recipes(mark=False)
+        self.assertEqual(calls, ["data", "recipes"], err)
+
+    def test_shell_game_not_on_card(self):
+        """beta's file is not on /data, beta is not on the card: nothing"""
+        self.fill_data()
+        rc, calls, err = self.card_recipes()
+        self.assertFalse(os.path.exists(os.path.join(self.fonts, "beta.ttf")))
+        self.assertEqual((rc, calls), (0, []), err)
+
+    def test_shell_link_there(self):
+        """as game-install data: a link (to nothing) at the path is there"""
+        self.fill_data()
+        os.remove(os.path.join(self.fonts, "alpha.ttf"))
+        os.symlink("/nonexistent/x", os.path.join(self.fonts, "alpha.ttf"))
+        rc, calls, err = self.card_recipes()
+        self.assertEqual((rc, calls), (0, []), err)
+
+    def test_shell_no_list(self):
+        subprocess.run(["chmod", "-R", "u+w", self.root], check=True)
+        os.remove(os.path.join(self.root, "card/data.list"))
+        rc, calls, err = self.card_recipes()
+        self.assertEqual((rc, calls), (0, []), err)
+
+    def test_shell_hooks_all_or_none(self):
+        rc, calls, err = self.card_recipes(env={"CARD_RECIPES_DATA": ""})
+        self.assertEqual((rc, calls), (2, []))
+        self.assertIn("refused", err)
+
+    def test_shell_with_game_install(self):
+        """card-recipes with the real game-install: the files copied, said in
+        the log; the next start runs no Python (a file of none of the redist
+        folders aside: Gone.ttf put there by hand)"""
+        rc, calls, err = self.card_recipes(gi=REAL_GI)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.text(os.path.join(self.fonts, "alpha.ttf")), "card alpha.ttf")
+        self.assertEqual(self.text(os.path.join(self.fonts, "alpha2.ttf")), "card alpha2.ttf")
+        log = self.text(os.path.join(self.t, "card-recipes.log"))
+        self.assertIn(": data: rc 0 in ", log)
+        self.assertIn("copied wine/prefix/drive_c/windows/Fonts/alpha.ttf", log)
+        self.assertIn("missing alpha Gone.ttf", log)
+        write(os.path.join(self.fonts, "Gone.ttf"), "by hand")
+        before = snapshot(self.data)
+        rc, calls, err = self.card_recipes(gi=FAKE_GI)
+        self.assertEqual((rc, calls), (0, []), err)
+        self.assertEqual(snapshot(self.data), before)
+        self.assert_card_untouched()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1, warnings="ignore")

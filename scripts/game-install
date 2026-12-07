@@ -109,6 +109,31 @@ game-install: games copied onto the games card installed on the board
                          written, the next start tries again)
       Holds the lock of an install; bare_app is told (FIFO "reload") when
       it runs and a file changed.
+  game-install data
+      the files of the manifest's "data" lines (fonts in the Wine prefix)
+      that a game on the card needs and /data has not: the system's list
+      /usr/share/game-recipes/card/data.list (scripts/cardrecipes.py,
+      made at the firmware's build: "folder<TAB>path on /data<TAB>name"),
+      a line whose folder is on /games and whose path is not on /data
+      (nor a link there) gets the file of its name from the redist
+      folders (/games/redist, where games-image.py --card puts them, and
+      /usr/share/game-redist; by name, any case or depth). A file on /data
+      is never replaced; written beside it first (fsync), then linked into
+      place, root's. The card is only read (no card-rw; /games of joined
+      partitions too). Nothing done without the card, while it is a USB
+      disk, or without the data partition on /data. /usr/sbin/card-recipes
+      runs it at the start when its look in the shell finds a file not
+      there. Lines:
+        copied PATH         PATH (on /data) copied
+        missing FOLDER NAME no file NAME in the redist folders (not an
+                            error: the next start looks again)
+        fail error MSG      a file could not be written
+        done N              N files copied (exit status 1 after a fail
+                            error)
+        fail CODE ARG       card, usb-disk, data (/data not the data
+                            partition), busy (the lock of an install held:
+                            the next start tries again)
+      Holds the lock of an install when it copies.
 The card is read-only: /usr/sbin/card-rw makes it writable while this
 writes (begin/end: one count of all the card's writers, read-only after
 the last one).
@@ -1452,6 +1477,91 @@ def card_recipes(force):
     say("done %s" % ("current" if res["state"] == "current" else len(res["changed"])))
 
 
+DATA_TMP = ".%s.data-new"	# a file of data being written, beside it
+
+
+def data_mounted():
+    """/data is the data partition (tests: their directory as it is): never
+    the root file system's directory under it"""
+    return TEST or os.path.ismount(DATA)
+
+
+def copy_new(src, dst):
+    """src to dst, which is not there: through DATA_TMP beside it (fsync),
+    then a hard link (fails, and leaves it, if dst came meanwhile: nothing
+    is replaced), the directory's fsync; root's, 0644. True: copied"""
+    d, n = os.path.split(dst)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, DATA_TMP % n)
+    if os.path.lexists(tmp):
+        os.remove(tmp)	# left by a stop
+    try:
+        with open(src, "rb") as f, open(tmp, "xb") as o:
+            shutil.copyfileobj(f, o, 1 << 20)
+            o.flush()
+            os.fsync(o.fileno())
+        os.chmod(tmp, 0o644)
+        if os.geteuid() == 0:
+            os.chown(tmp, 0, 0)
+        try:
+            os.link(tmp, dst)
+        except FileExistsError:
+            return False
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return True
+
+
+def card_data():
+    """the files of the system's data.list (the manifest's data lines) that
+    a game on the card needs and /data has not: copied from the redist
+    folders; the card only read"""
+    import cardrecipes
+    if not card_present():
+        die("no games card", "card", "")
+    if RUN and os.path.exists(os.path.join(RUN, "usb-disk")):
+        die("the card is a USB disk of a computer", "usb-disk", "")
+    if not data_mounted():
+        die("%s is not the data partition" % DATA, "data", "")
+    todo = []
+    for folder, rel, name in cardrecipes.read_data_list(ROOT):
+        if rel.startswith("/") or ".." in rel.split("/") or "/" in folder or folder in ("", ".", ".."):
+            log("game-install: data.list: %s %s: not a path, left out" % (folder, rel))
+            continue
+        dst = os.path.join(DATA, rel)
+        if os.path.isdir(os.path.join(GAMES, folder)) and not os.path.lexists(dst):
+            todo.append((folder, rel, name, dst))
+    if not todo:
+        say("done 0")
+        return
+    lock()
+    copied, failed = 0, 0
+    for folder, rel, name, dst in todo:
+        # the name as it is, no pattern (lookup's fnmatch)
+        found = [p for p in redist(re.sub(r"([*?\[])", r"[\1]", name)) if isinstance(p, str)]
+        if not found:
+            say("missing %s %s" % (folder, name))
+            continue
+        try:
+            if copy_new(found[0], dst):
+                say("copied %s" % rel)
+                log("game-install: %s -> %s" % (found[0], dst))
+                copied += 1
+        except OSError as e:
+            say("fail error %s: %s" % (rel, e))
+            log("game-install: %s: %s" % (dst, e))
+            failed += 1
+    say("done %d" % copied)
+    if failed:
+        sys.exit(1)
+
+
 def main():
     # stopped (SIGTERM, SIGHUP): the finally blocks still run (card-rw end)
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -1494,11 +1604,14 @@ def main():
     if a[:1] == ["recipes"] and a[1:] in ([], ["--force"]):
         card_recipes(a[1:] == ["--force"])
         return
+    if a == ["data"]:
+        card_data()
+        return
     if a == ["prepare-card"]:
         prepare_card()
         return
     die("usage: game-install scan [DIR] | install PATH [--replace] [--exe EXE --title TITLE] | "
-        "remove PATH | heal FOLDER dll|writable ARG | recipe DIR | recipes [--force] | prepare-card")
+        "remove PATH | heal FOLDER dll|writable ARG | recipe DIR | recipes [--force] | data | prepare-card")
 
 
 if __name__ == "__main__":
