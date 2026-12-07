@@ -5,8 +5,10 @@
 ;   scripts/games-image.py --card /media/$USER/GAMES --reuse --games pirates
 ;
 ; The script puts a directory per game below onto the card's /games
-; (exFAT "GAMES"), and the files of the "data" lines onto the board's
-; /data (ext4 "data") over ssh. See games/README.md.
+; (exFAT "GAMES"), and the files of the "data" lines into the card's
+; redist folder: the board copies those its /data (ext4 "data") has not
+; at its start (card-recipes, game-install data); --board copies them
+; there over ssh at once. See games/README.md.
 ; Paths not starting with / are the SDK's; globs work in "file", "data",
 ; "cover". ${key} is that key of [image] (set above its use). Comments
 ; start with ";" or "#".

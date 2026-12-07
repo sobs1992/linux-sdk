@@ -23,9 +23,17 @@ scripts/games-image.py --card /media/$USER/GAMES --keep-work                # с
 остаются; `--delete` их удаляет, в том числе положенные туда руками. Перед
 копированием скрипт сверяет, хватит ли места.
 
-Файлы строк `data` (шрифты Daemonica в префиксе Wine) должны лежать на `/data` платы,
-не на карте: `--board ХОСТ` копирует их по SSH (`tar` от root). Без `--board` скрипт
-только говорит, где они лежат (`<work>/data`).
+Файлы строк `data` (шрифты Daemonica в префиксе Wine) нужны на `/data` приставки. `--card`
+кладёт их исходники и на карту, в `redist/`: файл из `lab/redist` — по тому же пути
+(`lab/redist/Fonts/arial.ttf` → `redist/Fonts/arial.ttf`), другой — в
+`redist/<папка игры>/`. Копируется только то, чего нет или что отличается; из `redist/`
+ничего не удаляется (`--delete` касается только каталогов игр). Приставка при каждом старте
+(`card-recipes` из `S89recipes`, до bare_app) смотрит список `/usr/share/game-recipes/card/data.list`
+(собран при сборке прошивки, `scripts/cardrecipes.py`): если папка игры есть на карте, а её
+файла на `/data` нет, `game-install data` копирует его из `/games/redist` (или
+`/usr/share/game-redist`), существующие файлы не трогает. Когда всё на месте, Python не
+запускается. `--board ХОСТ` дополнительно копирует их на `/data` сразу по SSH (`tar` от root,
+перезаписывая).
 
 ## Полный образ (GO Advance)
 

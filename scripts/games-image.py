@@ -15,8 +15,14 @@ what changed, so a run after a change to one game is quick. Games already
 on the card that the manifest does not name stay; --delete also removes
 files from a game's directory that the manifest no longer puts there (and
 any put there by hand). Files of the manifest's "data" lines belong on the
-board's /data: --board HOST (root@192.168.7.2 over the USB cable) copies
-them there over ssh. With --card the games are put together one at a
+board's /data: they go onto the card too, into its redist folder (a file of
+lab/redist at its path there: lab/redist/Fonts/arial.ttf ->
+redist/Fonts/arial.ttf; another one into redist/<game's folder>/), copied
+when not there or different, nothing removed (--delete is the games'
+only); the board copies those its /data has not from there at its start
+(card-recipes, game-install data). --board HOST (root@192.168.7.2 over the
+USB cable) also copies them there over ssh at once (what is on /data
+replaced). With --card the games are put together one at a
 time: a game is made in <work>, copied onto the card and removed from
 <work> again, so the PC's disk keeps no second copy of all the games
 (--keep-work leaves them there, as before).
@@ -47,6 +53,7 @@ Writing an image: make FW=<fw> flash IMAGE_FILE=<image> DEV=/dev/sdX, or for
 the eMMC (Vol+ at power-on) make FW=<fw> flash-emmc IMAGE_EMMC_FILE=<image>.
 """
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -198,6 +205,59 @@ def fill_card(games, dirs, card, delete):
     run(["sync", "-f", card])
 
 
+def redist_place(src, gdir):
+    """where a file of a data line goes on the card, relative to it: its
+    path under lab/redist kept (the board looks for it there by name), else
+    redist/<the game's folder>/<its name>"""
+    top = os.path.realpath(os.path.join(SDK, "lab", "redist"))
+    real = os.path.realpath(src)
+    if real.startswith(top + os.sep):
+        return os.path.join("redist", os.path.relpath(real, top))
+    return os.path.join("redist", gdir, os.path.basename(src))
+
+
+def same_file(a, b):
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+    except OSError:
+        return False
+    return filecmp.cmp(a, b, shallow=False)
+
+
+def data_to_card(name, g, card):
+    """the files of the section's data lines into the card's redist folder,
+    those not there or different: (copied, there already)"""
+    gdir = g.get("dir", name)
+    copied = there = 0
+    for spec in g.get("data", []):
+        s, _ = gamerecipe.arrow(spec)
+        found = gamerecipe.sources(s)
+        if not found:
+            die("[%s] data = %s: not found" % (name, s))
+        for f in found:
+            if not os.path.isfile(f):
+                continue
+            rel = redist_place(f, gdir)
+            dst = os.path.join(card, rel)
+            if same_file(f, dst):
+                there += 1
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            tmp = os.path.join(os.path.dirname(dst), ".%s.part" % os.path.basename(dst))
+            try:
+                shutil.copyfile(f, tmp)
+                shutil.copystat(f, tmp)
+                os.replace(tmp, dst)
+            except OSError as e:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                die("%s: %s" % (dst, e))
+            log("card: %s" % rel)
+            copied += 1
+    return copied, there
+
+
 def data_to_board(data, host):
     """the manifest's "data" files onto the board's /data, owned by root"""
     if not os.listdir(data):
@@ -219,7 +279,7 @@ def main():
     ap.add_argument("--card", help="the games onto this mounted games card (no image)")
     ap.add_argument("--delete", action="store_true",
                     help="--card: remove files of a game's directory that the manifest does not put there")
-    ap.add_argument("--board", help="--card: the data files onto this board's /data (ssh host)")
+    ap.add_argument("--board", help="--card: the data files onto this board's /data at once too (ssh host)")
     ap.add_argument("--only", choices=("sd", "emmc"), help="one of the two images")
     ap.add_argument("--games", help="only these sections, comma separated (with --reuse: copy them again)")
     ap.add_argument("--reuse", action="store_true", help="keep the games already in <work>")
@@ -280,6 +340,11 @@ def main():
                 die(str(e))
         if a.card:
             fill_card(games, [gdir], card, a.delete)
+            if g.get("data"):
+                n, there = data_to_card(name, g, card)
+                log("[%s] card redist: %d data files copied, %d there already" % (name, n, there))
+                if n:
+                    run(["sync", "-f", card])
             if not a.keep_work:
                 shutil.rmtree(os.path.join(games, gdir), ignore_errors=True)
 
@@ -287,7 +352,8 @@ def main():
         if a.board:
             data_to_board(data, a.board)
         elif os.listdir(data):
-            log("files for the board's /data are in %s: --board root@192.168.7.2 copies them" % data)
+            log("files for the board's /data are in the card's redist folder: the board copies "
+                "those it has not at its start (--board HOST: at once)")
         return
 
     data_start, data_size = int(start_mb) * 2048, int(size_mb) * 2048
