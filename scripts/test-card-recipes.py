@@ -703,6 +703,18 @@ echo "$*" >> "$T/gi-calls"
 echo "done 0"
 """
 
+# a game-install whose data step hangs (a bad card's read), recipes as FAKE_GI
+SLOW_GI = """#!/bin/sh
+echo "$*" >> "$T/gi-calls"
+[ "$1" = data ] && exec sleep 30
+echo "done 0"
+"""
+
+# a cabextract that says it was run
+FAKE_CABEXTRACT = """#!/bin/sh
+echo "$*" >> "$T/cabextract-calls"
+"""
+
 REAL_GI = """#!/bin/sh
 exec %s %s "$@"
 """ % (sys.executable, GAME_INSTALL)
@@ -833,6 +845,25 @@ class CardData(unittest.TestCase):
         rc, out, err = self.gi()
         self.assertEqual((rc, out), (0, ["missing alpha Gone.ttf", "done 0"]), err)
         self.assertEqual(snapshot(self.data), before)
+        self.assert_card_untouched()
+
+    def test_no_cabinets_looked_at(self):
+        """data files are plain files: DirectX's cabinets in the redist
+        folder are neither listed nor unpacked (cabextract not run), a file
+        found nowhere is "missing" all the same"""
+        subprocess.run(["chmod", "u+w", self.card, os.path.join(self.card, "redist")], check=True)
+        for n in ("Jun2010_d3dx9_43_x86.cab", "gone.ttf.cab", "directx_Jun2010_redist.exe"):
+            write(os.path.join(self.card, "redist/DirectX", n), b"MSCF fake")
+        subprocess.run(["chmod", "-R", "a-w", self.card], check=True)
+        self.card_before = snapshot(self.card)
+        b = os.path.join(self.t, "cabbin")
+        write(os.path.join(b, "cabextract"), FAKE_CABEXTRACT)
+        os.chmod(os.path.join(b, "cabextract"), 0o755)
+        rc, out, err = self.gi(env=dict(self.env, PATH=b + ":" + os.environ["PATH"]))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("missing alpha Gone.ttf", out)
+        self.assertIn("done 3", out)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "cabextract-calls")))
         self.assert_card_untouched()
 
     def test_all_there(self):
@@ -985,6 +1016,43 @@ class CardData(unittest.TestCase):
         os.remove(os.path.join(self.root, "card/data.list"))
         rc, calls, err = self.card_recipes()
         self.assertEqual((rc, calls), (0, []), err)
+
+    def test_shell_data_cut(self):
+        """game-install data hanging past the limit: stopped, said in the log,
+        card-recipes goes on (the recipes still run when the mark is not the
+        system's) and ends as the recipes say; nothing left in TMPDIR"""
+        import time as _time
+        self.fill_data()
+        os.remove(os.path.join(self.fonts, "alpha.ttf"))
+        tmp = os.path.join(self.t, "tmp")
+        os.makedirs(tmp)
+        t0 = _time.monotonic()
+        rc, calls, err = self.card_recipes(gi=SLOW_GI, mark=False,
+                                           env={"CARD_RECIPES_DATA_LIMIT": "1", "TMPDIR": tmp})
+        took = _time.monotonic() - t0
+        self.assertEqual((rc, calls), (0, ["data", "recipes"]), err)
+        self.assertLess(took, 10)
+        log = self.text(os.path.join(self.t, "card-recipes.log"))
+        self.assertIn(": data: rc 124 in ", log)
+        self.assertIn("cut after 1 s: the next start tries again", log)
+        self.assertIn(": recipes: rc 0 in ", log)
+        # the stopped game-install's runner cleans up once it is gone
+        for _ in range(50):
+            if not os.listdir(tmp):
+                break
+            _time.sleep(0.1)
+        self.assertEqual(os.listdir(tmp), [])
+        # busybox's sh, as the board's
+        rc, calls, err = self._bb(gi=SLOW_GI, mark=False, env={"CARD_RECIPES_DATA_LIMIT": "1", "TMPDIR": tmp})
+        self.assertEqual((rc, calls), (0, ["data", "recipes"]), err)
+        for _ in range(50):
+            if not os.listdir(tmp):
+                break
+            _time.sleep(0.1)
+        self.assertEqual(os.listdir(tmp), [])
+        # the mark current: card-recipes ends after the cut data step, 0
+        rc, calls, err = self.card_recipes(gi=SLOW_GI, env={"CARD_RECIPES_DATA_LIMIT": "1", "TMPDIR": tmp})
+        self.assertEqual((rc, calls), (0, ["data"]), err)
 
     def test_shell_hooks_all_or_none(self):
         rc, calls, err = self.card_recipes(env={"CARD_RECIPES_DATA": ""})

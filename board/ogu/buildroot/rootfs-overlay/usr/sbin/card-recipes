@@ -8,6 +8,7 @@
 #    redist folders (/games/redist: games-image.py --card puts them there).
 #    The card is only read. A file found nowhere is said in the log, no note:
 #    the next start looks again. Looked at whatever the card's mark says.
+#    At most 20 s (a bad card's read hanging): then it is stopped and left.
 #  - the recipe files of the games on the card (wine.ini, game.ini, cover.png)
 #    made the system's when the card's mark /games/.recipes is not the
 #    system's id (/usr/share/game-recipes/card/id): after a system update, a
@@ -25,7 +26,8 @@
 # /usr/share/game-recipes), CARD_RECIPES_LOG, CARD_RECIPES_CTL (bare_app's
 # FIFO); one of them set and not all is refused (never the device's own place
 # for the rest), and their directories are taken as they are (no mount
-# points). game-install is the one in PATH.
+# points). game-install is the one in PATH. CARD_RECIPES_DATA_LIMIT: the
+# time limit of game-install data (20 s).
 
 hooks="CARD_RECIPES_GAMES CARD_RECIPES_DATA CARD_RECIPES_ROOT CARD_RECIPES_LOG CARD_RECIPES_CTL"
 set_n=0 missing=
@@ -42,6 +44,7 @@ DATA=${CARD_RECIPES_DATA:-/data}
 ROOT=${CARD_RECIPES_ROOT:-/usr/share/game-recipes}
 LOG=${CARD_RECIPES_LOG:-/var/log/card-recipes.log}
 CTL=${CARD_RECIPES_CTL:-/tmp/bare_app.ctl}
+DATA_LIMIT=${CARD_RECIPES_DATA_LIMIT:-20}	# s: game-install data at most
 ID=$ROOT/card/id
 DATA_LIST=$ROOT/card/data.list
 MARK=$GAMES/.recipes
@@ -62,13 +65,63 @@ data_wanted() {
 	return 1
 }
 
-# game-install ARGS..., its lines and the time it took into the log; $out
-# its lines, $rc its exit status
+# game-install ARGS... with a time limit of LIMIT s, for the data files (a
+# read hanging on a bad card must not hold bare_app's start): past it the
+# game-install is sent SIGTERM and left (one stuck in the kernel cannot be
+# waited for), rc 124; $out its lines, $rc its exit status. The game-install's
+# own PID is what is stopped (its runner writes it down at its start)
+limited() {
+	limit=$1
+	shift
+	d=$(mktemp -d "${TMPDIR:-/tmp}/card-recipes.XXXXXX") || { out="no temp directory"; rc=1; return; }
+	(
+		game-install "$@" > "$d/out" 2>>"$LOG" &
+		echo $! > "$d/pid"
+		wait $!
+		echo $? > "$d/rc.new"
+		mv -f "$d/rc.new" "$d/rc"
+		# cut: the waiting side has gone on, the leftovers are this one's
+		if [ -e "$d/cut" ]; then
+			rm -f "$d/out" "$d/pid" "$d/rc" "$d/cut"
+			rmdir "$d"
+		fi
+	) < /dev/null > /dev/null 2>&1 &
+	n=0
+	while [ ! -e "$d/rc" ] && [ $n -lt $((limit * 5)) ]; do
+		sleep 0.2
+		n=$((n + 1))
+	done
+	if [ -e "$d/rc" ]; then
+		read -r rc < "$d/rc"
+		out=$(cat "$d/out")
+		rm -f "$d/out" "$d/pid" "$d/rc"
+		rmdir "$d"
+		return
+	fi
+	: > "$d/cut"
+	[ -s "$d/pid" ] && kill "$(cat "$d/pid")" 2>/dev/null
+	rc=124
+	out="$(cat "$d/out" 2>/dev/null)
+cut after $limit s: the next start tries again"
+	if [ -e "$d/rc" ]; then	# it ended meanwhile, after its own look at cut
+		rm -f "$d/out" "$d/pid" "$d/rc" "$d/cut"
+		rmdir "$d" 2>/dev/null
+	fi
+}
+
+# game-install ARGS... (LIMIT s at most, 0 none), its lines and the time it
+# took into the log; $out its lines, $rc its exit status
 logged() {
+	limit=$1
+	shift
 	[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 65536 ] && mv -f "$LOG" "$LOG.1"
 	t0=$(cut -d' ' -f1 /proc/uptime)
-	out=$(game-install "$@" 2>>"$LOG")
-	rc=$?
+	if [ "$limit" -gt 0 ]; then
+		limited "$limit" "$@"
+	else
+		out=$(game-install "$@" 2>>"$LOG")
+		rc=$?
+	fi
 	{
 		echo "$(date '+%Y-%m-%d %H:%M:%S') up $t0 s: $1: rc $rc in $(awk -v a="$t0" '{ printf "%.1f", $1 - a }' /proc/uptime) s"
 		echo "$out"
@@ -80,7 +133,7 @@ mounted "$GAMES" || exit 0
 
 # the data files first: the mark below may end this run
 if mounted "$DATA" && data_wanted; then
-	logged data
+	logged "$DATA_LIMIT" data	# its exit status is not this run's
 fi
 
 [ -r "$ID" ] || exit 0
@@ -91,7 +144,7 @@ if [ "$1" != --force ]; then
 	[ "$have" = "$want" ] && exit 0
 fi
 
-logged recipes "$@"
+logged 0 recipes "$@"
 [ $rc -eq 0 ] && exit 0
 case $out in
 *"fail game "*|*"fail usb-disk"*|*"fail busy"*) exit 1 ;;	# the next start tries again: no note

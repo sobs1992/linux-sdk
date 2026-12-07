@@ -117,7 +117,8 @@ game-install: games copied onto the games card installed on the board
       a line whose folder is on /games and whose path is not on /data
       (nor a link there) gets the file of its name from the redist
       folders (/games/redist, where games-image.py --card puts them, and
-      /usr/share/game-redist; by name, any case or depth). A file on /data
+      /usr/share/game-redist; by name, any case or depth; files only,
+      DirectX's cabinets neither listed nor unpacked). A file on /data
       is never replaced; written beside it first (fsync), then linked into
       place, root's. The card is only read (no card-rw; /games of joined
       partitions too). Nothing done without the card, while it is a USB
@@ -1518,6 +1519,21 @@ def copy_new(src, dst):
     return True
 
 
+def redist_plain(name):
+    """the first file of this name (any case, any depth) in the redist
+    folders, [] none: files only, no cabinet listed or unpacked (a data
+    line's file is a plain one: a font; lookup() would run cabextract -l on
+    every .cab there)"""
+    low = name.lower()
+    for top in redist_dirs():
+        for d, dirs, fs in os.walk(top):
+            dirs.sort()
+            for f in sorted(fs):
+                if f.lower() == low:
+                    return [os.path.join(d, f)]
+    return []
+
+
 def card_data():
     """the files of the system's data.list (the manifest's data lines) that
     a game on the card needs and /data has not: copied from the redist
@@ -1543,8 +1559,7 @@ def card_data():
     lock()
     copied, failed = 0, 0
     for folder, rel, name, dst in todo:
-        # the name as it is, no pattern (lookup's fnmatch)
-        found = [p for p in redist(re.sub(r"([*?\[])", r"[\1]", name)) if isinstance(p, str)]
+        found = redist_plain(name)
         if not found:
             say("missing %s %s" % (folder, name))
             continue
