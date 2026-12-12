@@ -127,6 +127,14 @@ install = none
 cover = output/ogu/buildroot/target/usr/share/games/doom/doom1.wad:TITLEPIC
 cover_crop = fit
 
+[lotr-fellowship]
+title = The Lord of the Rings: The Fellowship of the Ring
+detect = Fellowship.exe | Fellowship.rfl | Fellowship.rrc
+source = lab/games/LOTR_Fellowship
+overlay = games/lotr-fellowship/overlay
+run = games/lotr-fellowship/prepare.sh
+cover = lab/games/LOTR_Fellowship/Fellowship.ICO
+
 [halflife]
 title = Half-Life
 detect = valve/liblist.gam | valve/halflife.wad
