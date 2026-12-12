@@ -701,3 +701,38 @@ overlay = games/worms/overlay
 ; transparent around it is white in its pixels: over black, as fit does)
 cover = lab/games/Worms World Party Remastered/language_setup.png
 cover_crop = fit
+
+[painkiller]
+detect = Bin/Painkiller.exe | data/Maps.pak | data/Textures.pak
+; Painkiller (2004), Akella's Russian edition as installed. The original
+; Direct3D 9 game, with keyboard/mouse controls translated to the gamepad;
+; config.ini and SaveGames need writable storage on the card. The game
+; changes its 800x600 launch mode to 1024x768; it was playable at the 30 fps
+; cap in the first level. prepare.sh guards two faulty optional script paths.
+source = lab/games/Painkiller
+exclude = DirectX
+exclude = Docs
+exclude = Exporters
+exclude = Bin/Editor
+exclude = GameSpy
+exclude = *.url
+overlay = games/painkiller/overlay
+run = games/painkiller/prepare.sh
+cover = games/painkiller/cover.png
+cover_crop = fit
+
+[fullthrottle]
+detect = Full Throttle.exe | Resource/FT.LA1 | Resource/MONSTER.sou
+; Full Throttle (1995), LucasArts' Windows 2.0 edition (2002), as
+; installed. Mouse control for the adventure, with arrow keys available
+; for its bike sequences; Windows profile saves are kept on /data.
+source = lab/games/FullThrottle
+exclude = Autorun.exe
+exclude = Autorun.inf
+exclude = *.pdf
+exclude = *.rtf
+exclude = *.txt
+overlay = games/fullthrottle/overlay
+run = games/fullthrottle/prepare.sh
+cover = lab/games/FullThrottle/Full Throttle.exe:icon
+cover_crop = fit
