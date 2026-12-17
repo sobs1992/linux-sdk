@@ -10,3 +10,6 @@ set -e
 : "${GAME_DIR:?}"
 tools=$(cd "$(dirname "$0")/../monkey1" && pwd)
 python3 -I -B "$tools/chorefit.py" "$GAME_DIR/Pack"
+
+# Fix crash in Jungle
+mv "$GAME_DIR/Pack/env_flotsamJungleNightClearing.dlg" "$GAME_DIR/Pack/env_flotsamJungleNightClearing.dlg.old"
